@@ -5,21 +5,27 @@
 // nome. Di chi propone il Modulo scrive anche nome, cognome e mail, che la lettura non legge: restano nel Foglio.
 // Funzioni pure: il giro del motore scrive nel Foglio ciò che esce da qui.
 import {
+  cleanProgressText,
   COMMITMENT_STATUS_LABELS,
   isCalendarDate,
+  isCommitmentId,
+  isMemberNumber,
   isPublicStatus,
+  PROGRESS_SHOWN,
   type BudgetLine,
   type CalendarDate,
   type CommitmentOutcome,
   type CommitmentPay,
   type CommitmentStatus,
   type CommitmentTerm,
+  type ProgressNote,
   type ReservedCommitment,
 } from '@bussola/condiviso'
 import {
   ContentError,
   groupResolver,
   readAmount,
+  readCalendarDate,
   readTable,
   readYesNo,
   rowReader,
@@ -29,7 +35,17 @@ import {
   type ToCalendarDate,
   type Workbook,
 } from './content.ts'
-import { commitmentIdIn, commitmentLabel, projectIdIn, type CommitmentAnswer, type FormResponse } from './form.ts'
+import {
+  COMMITMENT_FORM,
+  commitmentIdIn,
+  commitmentLabel,
+  contactInAnswer,
+  projectIdIn,
+  type CommitmentAnswer,
+  type CommitmentField,
+  type FormResponse,
+} from './form.ts'
+import { contactIn } from './personal-data.ts'
 import { NOT_APPLIED } from './updates.ts'
 
 const normalize = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ')
@@ -89,10 +105,11 @@ export const COMMITMENT_CHOICES = {
 } as const
 
 /**
- * Una riga della scheda, già letta: la scheda della Riservata senza i numeri del budget, la riga del Foglio e il
- * momento esatto di «proposto il» quando l'ha scritto il Modulo, per riconoscere un giro ripetuto.
+ * Una riga della scheda, già letta: la scheda della Riservata senza i numeri del budget, né le note e le consegne, che
+ * stanno nelle schede della porta; la riga del Foglio e il momento esatto di «proposto il» quando l'ha scritto il
+ * Modulo, per riconoscere un giro ripetuto.
  */
-export type CommitmentRow = Omit<ReservedCommitment, 'planned' | 'spent'> & {
+export type CommitmentRow = Omit<ReservedCommitment, 'planned' | 'spent' | 'progress' | 'deliveredOn'> & {
   index: number
   proposedAt: number | null
 }
@@ -109,19 +126,12 @@ export type CommitmentContext = {
   today: CalendarDate
 }
 
-/** L'id come lo scrive la segreteria, e come il Modulo e la scheda «Budget» lo ritrovano. */
-const COMMITMENT_ID = /^IMP-\d+$/
-
 /** Un impegno può essere anche per un organo di RAMI, non solo per un GdL o un cantiere. */
 const ORGANS = ['direttivo', 'coordinamento', 'assemblea', 'segreteria', 'tesoreria', 'struttura', 'rami']
 const isOrgan = (value: string) => ORGANS.includes(normalize(value).replace(/^(?:il|la|l['’])\s*/, ''))
 
 /** Gli stati di un impegno che vive ancora: vale per l'anno in cui vive. */
 const isAlive = (status: CommitmentStatus) => status !== 'closed' && status !== 'rejected'
-
-/** Un numero socio: lettere, cifre e trattini, senza spazi né chiocciole. Un nome non lo è. */
-const MEMBER_NUMBER = /^[\p{L}\d-]+$/u
-const looksLikeNumber = (value: string) => MEMBER_NUMBER.test(value) && /\d/.test(value)
 
 /** Una mail. Google la controlla già nel Modulo: questa è la rete per un Modulo nato prima della domanda. */
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -144,7 +154,7 @@ export function readCommitments(table: Table, context: CommitmentContext): Commi
       read.warn('manca l’id, l’impegno non si pubblica.')
       continue
     }
-    if (!COMMITMENT_ID.test(id)) {
+    if (!isCommitmentId(id)) {
       read.warn(`l’id «${id}» non è nella forma IMP-0001, e dal Modulo non si sceglierebbe: l’impegno non si pubblica.`)
       continue
     }
@@ -199,7 +209,7 @@ export function readCommitments(table: Table, context: CommitmentContext): Commi
     const number = (column: string, among?: { who: string; numbers: readonly string[] }) => {
       const value = text(row.get(column))
       if (!value) return null
-      if (!looksLikeNumber(value)) {
+      if (!isMemberNumber(value)) {
         read.warn(`in «${column}» va il numero socio, mai il nome: non esce.`)
         return null
       }
@@ -226,17 +236,28 @@ export function readCommitments(table: Table, context: CommitmentContext): Commi
         `«cantiere o GdL» vale «${target}»: non è un GdL, un cantiere o un organo di RAMI che conosco, e non esce.`,
       )
     const assigneeRole = read.role('ruolo di chi lo prende')
-    if ((status === 'taken' || status === 'ongoing' || status === 'delivered') && !assigneeRole && !forLabel)
+    const isHeld = status === 'taken' || status === 'ongoing' || status === 'delivered'
+    // Da T10 la porta ricontrolla chi è l'incaricato: senza il numero, «A che punto sono» non va per nessuno. Un nome
+    // al posto del numero ha già il suo avviso, qui sotto.
+    if (isHeld && !text(row.get('incaricato (numero socio)')))
+      read.warn(
+        `l’impegno è «${COMMITMENT_STATUS_LABELS[status].toLowerCase()}», ma manca «incaricato (numero socio)»: ` +
+          'scrivi il numero socio di chi lo ha preso.',
+      )
+    if (isHeld && !assigneeRole && !forLabel)
       read.warn(
         `l’impegno è «${COMMITMENT_STATUS_LABELS[status].toLowerCase()}», ma mancano il «ruolo di chi lo prende» e ` +
           `il «cantiere o GdL»: si mostra solo «${COMMITMENT_STATUS_LABELS[status]}».`,
       )
 
-    // L'anno in cui l'impegno si conta (O10). Il modello non ha la data di chiusura: senza «anno» un impegno vivo è
-    // dell'anno di oggi, un chiuso dell'anno della ratifica, un respinto di quello della proposta.
+    // L'anno in cui l'impegno si conta (O10). Senza «anno» un impegno vivo è dell'anno di oggi, un chiuso dell'anno di
+    // «chiuso il» (da T10, che la porta e il giro scrivono da sé) o, se manca, della ratifica; un respinto di quello
+    // della proposta.
     const writtenYear = Number(text(row.get('anno')))
+    const closedOn = readCalendarDate(row.get('chiuso il'), context.toCalendarDate) ?? null
     let year = Number(context.today.slice(0, 4))
     if (Number.isInteger(writtenYear) && writtenYear > 2000) year = writtenYear
+    else if (status === 'closed' && closedOn) year = Number(closedOn.slice(0, 4))
     else if (status === 'closed') {
       year = Number((ratifiedOn ?? proposedOn ?? context.today).slice(0, 4))
       read.warn(
@@ -276,9 +297,94 @@ export function readCommitments(table: Table, context: CommitmentContext): Commi
       assigneeNumber: number('incaricato (numero socio)'),
       assigneeRole,
       substituteNumber: number('sostituto (numero socio)'),
+      // Da T10. Senza avvisi: la colonna arriva con setupBussola, e una data che non si legge vale come non scritta.
+      closedOn,
     })
   }
   return commitments
+}
+
+/** Una nota di «A che punto sono» già letta: l'impegno, il giorno, il testo pulito e la riga, per l'ordine. */
+export type ProgressRow = ProgressNote & { commitmentId: string; index: number }
+/** Una riga di «Consegne» già letta: l'impegno, il giorno di «Ho consegnato» e la riga. */
+export type DeliveryRow = { commitmentId: string; on: CalendarDate; index: number }
+
+/**
+ * Le righe di una scheda della porta con l'impegno nella forma IMP-0001 e il giorno di «quando»; per le altre
+ * l'avviso, che dice la riga e l'impegno, mai ciò che c'è scritto.
+ */
+function portRows(table: Table, toCalendarDate: ToCalendarDate, warnings: string[], what: string) {
+  const rows: {
+    row: Table['rows'][number]
+    commitmentId: string
+    on: CalendarDate
+    warn: (message: string) => void
+  }[] = []
+  for (const row of table.rows) {
+    const { warn } = rowReader(table, row, toCalendarDate, warnings)
+    const commitmentId = text(row.get('impegno'))
+    if (!isCommitmentId(commitmentId)) {
+      warn(`l’impegno non è nella forma IMP-0001: ${what} non esce.`)
+      continue
+    }
+    const on = readCalendarDate(row.get('quando'), toCalendarDate)
+    if (!on) {
+      warn(`${on === null ? 'manca' : 'non leggo'} il giorno in «quando»: ${what} di ${commitmentId} non esce.`)
+      continue
+    }
+    rows.push({ row, commitmentId, on, warn })
+  }
+  return rows
+}
+
+/**
+ * «A che punto sono» (T10), scritta dalla porta: una nota per riga. Il testo si ripassa da `cleanProgressText` e dal
+ * controllo dei contatti delle istantanee: una nota che non passa non esce, e l'avviso non riporta il testo, così
+ * nemmeno «Salute» lo mostra. Il numero socio resta nel Foglio: la nota è dell'incaricato.
+ */
+export function readProgressNotes(table: Table, toCalendarDate: ToCalendarDate, warnings: string[]): ProgressRow[] {
+  const notes: ProgressRow[] = []
+  for (const { row, commitmentId, on, warn } of portRows(table, toCalendarDate, warnings, 'la nota')) {
+    const cleaned = cleanProgressText(text(row.get('cosa')))
+    const contact = cleaned === null ? null : contactIn(cleaned)
+    if (cleaned === null || contact) {
+      warn(
+        `la nota di ${commitmentId} non esce: ` +
+          (contact ??
+            'il testo è più corto di 3 caratteri o più lungo di 500, o ha una chiocciola o un carattere di controllo') +
+          '.',
+      )
+      continue
+    }
+    notes.push({ commitmentId, on, text: cleaned, index: row.index })
+  }
+  return notes
+}
+
+/** «Consegne» (T10), scritta dalla porta: una riga per ogni «Ho consegnato». */
+export function readDeliveries(table: Table, toCalendarDate: ToCalendarDate, warnings: string[]): DeliveryRow[] {
+  return portRows(table, toCalendarDate, warnings, 'la consegna').map(({ row, commitmentId, on }) => ({
+    commitmentId,
+    on,
+    index: row.index,
+  }))
+}
+
+/** Le note di un impegno per le istantanee: la più nuova prima, e a parità di giorno la riga più in basso; al più 10. */
+export function progressOf(commitmentId: string, notes: readonly ProgressRow[]): ProgressNote[] {
+  return notes
+    .filter((note) => note.commitmentId === commitmentId)
+    .sort((a, b) => (a.on === b.on ? b.index - a.index : a.on < b.on ? 1 : -1))
+    .slice(0, PROGRESS_SHOWN)
+    .map(({ on, text }) => ({ on, text }))
+}
+
+/** Il giorno dell'ultima riga di «Consegne» dell'impegno: la porta accoda, e l'ultima è la più recente. */
+export function deliveredOnOf(commitmentId: string, deliveries: readonly DeliveryRow[]): CalendarDate | null {
+  let last: DeliveryRow | null = null
+  for (const delivery of deliveries)
+    if (delivery.commitmentId === commitmentId && (!last || delivery.index > last.index)) last = delivery
+  return last?.on ?? null
 }
 
 /** Le righe «da scrivere», come si scelgono nell'elenco del Modulo. */
@@ -331,7 +437,62 @@ export function commitmentBudget(
 /** I cambi di una riga di «Impegni», per nome di colonna. */
 export type CommitmentChange = { id: string; index: number; cells: Record<string, unknown> }
 
+/** Il testo dell'avviso quando una chiusura vorrebbe scrivere «chiuso il» e la colonna non c'è ancora. */
+export const CLOSED_ON_MISSING = 'In «Impegni» manca la colonna «chiuso il»: lancia setupBussola.'
+
+/**
+ * Le chiusure che il giro scrive da sé (T10, seconda parte), su «Impegni» già letta.
+ * - Il recesso (scelta s5): un impegno «preso» o «in corso» il cui incaricato ha «receduto il» fino a oggi si chiude
+ *   con esito «ritirato». Un «consegnato» resta, perché chi verifica possa ancora confermare. `leftOn` sono i giorni di
+ *   recesso per numero socio, null se il Foglio soci non è letto: allora non si chiude niente. Per ognuno una riga per
+ *   la segreteria, con l'id e senza nomi.
+ * - «chiuso il» (scelta s6): un «chiuso» con la cella vuota prende la data di oggi. Una data scritta, anche
+ *   illeggibile, non si tocca: l'ha scritta una persona.
+ * Senza la colonna «chiuso il» (un Foglio di prima di setupBussola) si chiude lo stesso, e un avviso solo lo dice.
+ */
+export function closingChanges(
+  table: Table,
+  commitments: readonly CommitmentRow[],
+  leftOn: ReadonlyMap<string, CalendarDate> | null,
+  today: CalendarDate,
+): { changes: CommitmentChange[]; notes: string[] } {
+  const hasColumn = table.header.has('chiuso il')
+  const blank = (index: number) => !text(table.rows.find((row) => row.index === index)?.get('chiuso il'))
+  const changes: CommitmentChange[] = []
+  const notes: string[] = []
+  let wanted = false
+  for (const commitment of commitments) {
+    const { id, index, status, assigneeNumber } = commitment
+    const left = assigneeNumber ? leftOn?.get(assigneeNumber) : undefined
+    if ((status === 'taken' || status === 'ongoing') && left && left <= today) {
+      wanted = true
+      changes.push({
+        id,
+        index,
+        cells: {
+          stato: STATUS_WORDS.cell('closed'),
+          esito: OUTCOME_WORDS.cell('withdrawn'),
+          ...(hasColumn ? { 'chiuso il': today } : {}),
+        },
+      })
+      notes.push(`«${SHEETS.commitments.name}», ${id}: chiuso con «ritirato»: l’incaricato ha receduto.`)
+    } else if (status === 'closed' && blank(index)) {
+      wanted = true
+      if (hasColumn) changes.push({ id, index, cells: { 'chiuso il': today } })
+    }
+  }
+  if (wanted && !hasColumn) notes.push(CLOSED_ON_MISSING)
+  return { changes, notes }
+}
+
 export type CommitmentOutcomeRow = { response: FormResponse<CommitmentAnswer>; outcome: string }
+
+/**
+ * I testi liberi della scheda che vanno nella Riservata e, dopo la ratifica, sul sito. Con una mail o un numero di
+ * telefono in uno di questi la risposta non si applica (TB), come per i cantieri (updates.ts). «Per quale cantiere o
+ * GdL?» non c'è: da lì esce solo un nome riconosciuto. La mail di chi propone ha la sua domanda, e resta nel Foglio.
+ */
+const PUBLISHED_TEXTS: readonly CommitmentField[] = ['what', 'deliverables', 'leave', 'revoke']
 
 /** Dal Modulo si scrive solo una scheda che il Coordinamento non ha ancora approvato. */
 const WRITABLE: readonly CommitmentStatus[] = ['toWrite', 'proposed']
@@ -395,7 +556,7 @@ export function applyCommitmentResponses(
                               ? `chi propone (${proposer}) non è fra le Persone della Riservata`
                               : !EMAIL.test(email)
                                 ? 'la mail di chi propone non è una mail'
-                                : null
+                                : contactInAnswer(COMMITMENT_FORM, answer, PUBLISHED_TEXTS)
     if (reason || !commitment || !id || !term || !pay) {
       problem(reason ?? 'risposta incompleta')
       continue

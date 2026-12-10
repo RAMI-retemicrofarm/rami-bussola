@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import {
   readBudget,
+  type ProjectRow,
   readDeadlines,
   readFirstDay,
   readGroups,
@@ -35,10 +36,17 @@ import {
   DEMO_REFERENTS,
   demoSheets,
 } from './demo.ts'
-import { readCommitments } from './commitments.ts'
+import { readCommitments, readDeliveries, readProgressNotes } from './commitments.ts'
 import { MEETING_FORM, parsePrefilledUrl } from './form.ts'
 import { memoryWorkbook } from './memory.ts'
-import { buildReservedSnapshot, buildSnapshots, findViolations, SITE_SHAPE, type SnapshotSheets } from './snapshots.ts'
+import {
+  buildReservedSnapshot,
+  buildSnapshots,
+  findViolations,
+  SITE_SHAPE,
+  withoutContacts,
+  type SnapshotSheets,
+} from './snapshots.ts'
 import { NOT_APPLIED } from './updates.ts'
 
 const now = new Date('2026-10-31T10:00:00Z')
@@ -61,10 +69,11 @@ function sections(workbook: ReturnType<typeof memoryWorkbook>) {
 
 function build(sheets = demoSheets(now), day = today) {
   const workbook = memoryWorkbook(sheets)
+  const groups = readGroups(readTable(workbook, SHEETS.groups))
   return buildReservedSnapshot({
-    groups: readGroups(readTable(workbook, SHEETS.groups)),
+    groups,
     projects: readProjects(readTable(workbook, SHEETS.projects), romeDate, []),
-    people: readPeople(readTable(workbook, SHEETS.people), []),
+    people: readPeople(readTable(workbook, SHEETS.people), [], groups),
     settings: readSettings(readTable(workbook, SHEETS.settings), []),
     prefill: parsePrefilledUrl(DEMO_PREFILL_URL),
     fingerprint,
@@ -115,6 +124,14 @@ describe('buildReservedSnapshot', () => {
     expect(url.searchParams.get('entry.1001')).toBe('Semi e Biodiversità')
     expect(url.searchParams.get('entry.1002')).toBe('Scambio di semi autunnale (CAN-0002)')
     expect(url.searchParams.get('entry.1003')).toBe(DEMO_CODES['GDL-semi'])
+  })
+
+  it('un cantiere con l’id in un’altra forma non ha il link: il Modulo non lo ritroverebbe, e ne nascerebbe uno nuovo', () => {
+    const sheets = demoSheets(now)
+    setCell(sheets, SHEETS.projects, 1, 'id', 'prova-1')
+    const { projects } = build(sheets)
+    expect(projects.find((project) => project.id === 'prova-1')).toMatchObject({ updateUrl: null })
+    expect(projects.find((project) => project.id === 'CAN-0002')?.updateUrl).toContain('CAN-0002')
   })
 
   it('ogni gruppo ha il link per un cantiere nuovo, senza cantiere', () => {
@@ -401,7 +418,7 @@ function readSheets(sheets = demoSheets(now), warnings: string[] = []): Snapshot
   const groups = readGroups(readTable(workbook, SHEETS.groups))
   const groupNames = groups.map((group) => group.name)
   const projects = readProjects(readTable(workbook, SHEETS.projects), romeDate, [])
-  const people = readPeople(readTable(workbook, SHEETS.people), [])
+  const people = readPeople(readTable(workbook, SHEETS.people), [], groups)
   return {
     groups,
     projects,
@@ -428,6 +445,8 @@ function readSheets(sheets = demoSheets(now), warnings: string[] = []): Snapshot
       today,
     }),
     commitmentFormUrl: DEMO_COMMITMENT_FORM_URL,
+    progressNotes: readProgressNotes(readTable(workbook, SHEETS.progressNotes), romeDate, warnings),
+    deliveries: readDeliveries(readTable(workbook, SHEETS.deliveries), romeDate, warnings),
   }
 }
 
@@ -440,6 +459,59 @@ describe('buildSnapshots: l’istantanea del sito', () => {
     const snapshot = { ...site(), publishedAt: now.toISOString() }
     expect(findViolations(snapshot, SITE_SHAPE)).toEqual([])
     expect(parseSiteSnapshot(JSON.parse(JSON.stringify(snapshot)))).toEqual(snapshot)
+  })
+
+  it('i giorni per «fermo» sono quelli delle Impostazioni, gli stessi della Riservata', () => {
+    const sheets = readSheets(demoSheets(now))
+    const settings = { ...sheets.settings, staleDays: 45 }
+    const { reserved, site: snapshot } = buildSnapshots({ ...sheets, settings }, today)
+    expect([snapshot.staleDays, reserved.staleDays]).toEqual([45, 45])
+    expect(findViolations({ ...snapshot, publishedAt: now.toISOString() }, SITE_SHAPE)).toEqual([])
+    expect(findViolations({ ...snapshot, publishedAt: now.toISOString(), staleDays: '45' }, SITE_SHAPE)).toEqual([
+      'staleDays: non è un numero',
+    ])
+  })
+
+  it('i cantieri aperti escono come nella Riservata, ma senza il Modulo per aggiornarli; i chiusi no', () => {
+    const sheets = readSheets(demoSheets(now))
+    const { reserved, site: snapshot } = buildSnapshots(sheets, today)
+    expect(sheets.projects.some((project) => project.stage === 'closed')).toBe(true)
+    expect(snapshot.projects.length).toBeGreaterThan(0)
+    expect(snapshot.projects.length).toBe(sheets.projects.filter((project) => project.stage !== 'closed').length)
+    expect(reserved.projects.some((project) => project.updateUrl)).toBe(true)
+    // `toEqual` non guarda i campi indefiniti: restano gli stessi cantieri, senza il Modulo.
+    expect(snapshot.projects).toEqual(reserved.projects.map((project) => ({ ...project, updateUrl: undefined })))
+    expect(snapshot.projects.every((project) => !('updateUrl' in project))).toBe(true)
+    expect(JSON.stringify(snapshot.projects)).not.toContain('docs.google.com/forms')
+  })
+
+  it('un cantiere dei soci col Modulo, o con una mail nel testo, non passa la lista ammessa', () => {
+    const snapshot = { ...site(), publishedAt: now.toISOString() }
+    const [project] = snapshot.projects
+    if (!project) throw new Error('la demo non ha cantieri aperti')
+    const withForm = { ...project, updateUrl: 'https://docs.google.com/forms/d/e/x/viewform?entry.1=CODICE' }
+    expect(findViolations({ ...snapshot, projects: [withForm] }, SITE_SHAPE)).toEqual([
+      `projects[${project.id}].updateUrl: campo fuori dalla lista ammessa`,
+    ])
+    const withMail = { ...project, lastNews: 'Scrivete a ada@example.org per i semi.' }
+    const violations = findViolations({ ...snapshot, projects: [withMail] }, SITE_SHAPE)
+    expect(violations).toHaveLength(1)
+    expect(violations[0]).toContain(`projects[${project.id}].lastNews: `)
+  })
+
+  it('come si paga la quota esce solo con un IBAN scritto di seguito; senza, non c’è', () => {
+    const sheets = readSheets(demoSheets(now))
+    expect(buildSnapshots(sheets, today).site.dues).toBeNull()
+    const dues = { amount: 30, iban: 'IT60X0542811101000000123456' }
+    const snapshot = { ...site(), dues, publishedAt: now.toISOString() }
+    expect(findViolations(snapshot, SITE_SHAPE)).toEqual([])
+    expect(parseSiteSnapshot(JSON.parse(JSON.stringify(snapshot)))?.dues).toEqual(dues)
+    expect(
+      findViolations({ ...snapshot, dues: { ...dues, iban: 'IT60 X054 2811 1010 0000 0123 456' } }, SITE_SHAPE),
+    ).toEqual(['dues.iban: non è un IBAN scritto di seguito'])
+    expect(findViolations({ ...snapshot, dues: { ...dues, holder: 'Ada' } }, SITE_SHAPE)).toEqual([
+      'dues.holder: campo fuori dalla lista ammessa',
+    ])
   })
 
   it('i GdL con missione, come si partecipa, dove e quando; la chat solo se è aperta ai soci', () => {
@@ -470,6 +542,29 @@ describe('buildSnapshots: l’istantanea del sito', () => {
     const json = JSON.stringify(snapshot)
     for (const name of DEMO_REFERENTS.withConsent) expect(json).toContain(name)
     for (const name of DEMO_REFERENTS.withoutConsent) expect(json).not.toContain(name)
+  })
+
+  it('ogni GdL dice se ha un referente con la mail, senza l’indirizzo: senza referenti o con la mail scritta male, no', () => {
+    const withMail = (snapshot: ReturnType<typeof site>) =>
+      Object.fromEntries(snapshot.groups.map((group) => [group.id, group.hasReferentMail]))
+    expect(withMail(site())).toEqual({
+      'GDL-comunicazione': false,
+      'GDL-formazione': true,
+      'GDL-orti': true,
+      'GDL-semi': true,
+    })
+    const sheets = demoSheets(now)
+    const rows = sheets[SHEETS.referents.name] ?? []
+    const rowOf = (name: string) => rows.findIndex((cells) => cells.includes(name))
+    setCell(sheets, SHEETS.referents, rowOf('Nina Demo'), 'mail per la Riservata', 'Nina Demo')
+    // Orti ha due referenti: basta la mail di uno.
+    setCell(sheets, SHEETS.referents, rowOf('Lia Prova'), 'mail per la Riservata', '')
+    expect(withMail(site(sheets))).toMatchObject({ 'GDL-formazione': false, 'GDL-orti': true })
+    // Un id che «Voglio partecipare» non accetta (spazi, più di 40 caratteri): come senza mail, si scrive alla segreteria.
+    const spaced = demoSheets(now)
+    for (const cells of [...(spaced[SHEETS.groups.name] ?? []), ...(spaced[SHEETS.referents.name] ?? [])])
+      cells.forEach((cell, i) => cell === 'GDL-semi' && (cells[i] = 'GDL semi'))
+    expect(withMail(site(spaced))).toMatchObject({ 'GDL semi': false, 'GDL-orti': true })
   })
 
   it('niente mail: né quelle dei referenti, né altre', () => {
@@ -631,6 +726,7 @@ describe('gli impegni nelle istantanee', () => {
       titolo: 'Vecchio, preso',
       stato: 'preso',
       ...ratified,
+      'incaricato (numero socio)': 34,
       'ruolo di chi lo prende': 'una persona della segreteria',
     })
     addRow(sheets, SHEETS.commitments, {
@@ -710,6 +806,71 @@ describe('gli impegni nelle istantanee', () => {
     })
   })
 
+  it('sul sito la scheda in sette blocchi; chi verifica e chi propone col solo ruolo, mai il numero né il nome', () => {
+    const sheets = demoSheets(now)
+    addRow(sheets, SHEETS.people, {
+      id: 'PER-09',
+      mail: 'verifica.finta@example.org',
+      'numero socio': 9071,
+      ruoli: 'Direttivo, segreteria',
+    })
+    addRow(sheets, SHEETS.people, {
+      id: 'PER-10',
+      mail: 'proposta.finta@example.org',
+      'numero socio': 8053,
+      ruoli: 'rappresentante',
+      GdL: 'GDL-orti',
+    })
+    const rows = sheets[SHEETS.commitments.name] ?? []
+    const open = rows.findIndex((cells) => cells.includes('IMP-0006'))
+    const cells = {
+      consegne: 'La mappa, con un semenzaio per regione.',
+      'chi verifica (numero socio)': 9071,
+      'proposto da (numero socio)': 8053,
+      'proposto da (nome)': 'Ada',
+      'proposto da (cognome)': 'Fittizia',
+      'proposto da (mail)': 'ada.fittizia@example.org',
+      'proposto il': '2026-09-01',
+      'delibera del Coordinamento il': '2026-09-15',
+      'come si lascia': 'Con due settimane di preavviso.',
+      'come si revoca': 'Il Direttivo, con una delibera.',
+    }
+    for (const [column, value] of Object.entries(cells)) setCell(sheets, SHEETS.commitments, open, column, value)
+    // Chi verifica IMP-0007 non è fra le Persone della Riservata: il ruolo manca, e il numero non esce lo stesso.
+    const taken = rows.findIndex((cells) => cells.includes('IMP-0007'))
+    setCell(sheets, SHEETS.commitments, taken, 'chi verifica (numero socio)', 4242)
+
+    const { site, reserved } = commitmentsOf(sheets)
+    const byId = (id: string) => site.commitments.find((commitment) => commitment.id === id)
+    expect(reserved.commitments.find((commitment) => commitment.id === 'IMP-0006')).toMatchObject({
+      verifierNumber: '9071',
+      proposedBy: '8053',
+    })
+    expect(byId('IMP-0006')).toMatchObject({
+      deliverables: 'La mappa, con un semenzaio per regione.',
+      verifierRole: 'Direttivo, segreteria',
+      proposerRole: 'rappresentante',
+      proposedOn: '2026-09-01',
+      coordinationOn: '2026-09-15',
+      ratifiedOn: reserved.commitments.find((commitment) => commitment.id === 'IMP-0006')?.ratifiedOn,
+      howToLeave: 'Con due settimane di preavviso.',
+      howToRevoke: 'Il Direttivo, con una delibera.',
+    })
+    expect(byId('IMP-0007')).toMatchObject({ verifierRole: null, proposerRole: null, proposedOn: null })
+    // In nessun punto di v1/sito.json: né i numeri, né il nome o la mail di chi propone, né quelle delle Persone.
+    const published = { ...site, publishedAt: now.toISOString() }
+    const json = JSON.stringify(published)
+    for (const number of ['9071', '8053', '4242']) expect(json).not.toContain(number)
+    expect(json).not.toMatch(/fittizi|verifica\.finta|proposta\.finta|@/i)
+    expect(findViolations(published, SITE_SHAPE)).toEqual([])
+    expect(parseSiteSnapshot(JSON.parse(json))).toEqual(published)
+    // E se un giorno il numero ci finisse, la lista ammessa lo ferma.
+    const leaked = { ...published, commitments: [{ ...published.commitments[0], verifierNumber: '9071' } as never] }
+    expect(findViolations(leaked, SITE_SHAPE)).toEqual([
+      'commitments[IMP-0006].verifierNumber: campo fuori dalla lista ammessa',
+    ])
+  })
+
   it('con «compenso visibile ai soci» sì la cifra esce', () => {
     const sheets = demoSheets(now)
     const rows = sheets[SHEETS.commitments.name] ?? []
@@ -741,5 +902,135 @@ describe('gli impegni nelle istantanee', () => {
     ])
     // Né il nome nelle note, né nome, cognome e mail di chi ha proposto IMP-0003.
     expect(JSON.stringify(reserved)).not.toMatch(/fittizi/i)
+  })
+})
+
+describe('«A che punto sono», le consegne e le chiusure nelle istantanee (T10)', () => {
+  const note = (impegno: string, quando: unknown, cosa: string) => ({ impegno, 'numero socio': '7', quando, cosa })
+  const byId = <T extends { id: string }>(list: readonly T[], id: string) => list.find((item) => item.id === id)
+
+  function withNotes() {
+    const sheets = demoSheets(now)
+    addRow(sheets, SHEETS.progressNotes, note('IMP-0008', '2026-10-02', 'Fatte le prime due mappe.'))
+    addRow(sheets, SHEETS.progressNotes, note('IMP-0008', new Date('2026-10-20T09:00:00Z'), 'Consegnate\nle mappe.'))
+    addRow(sheets, SHEETS.progressNotes, note('IMP-0007', '2026-10-21', 'Il banco è pronto.'))
+    addRow(sheets, SHEETS.deliveries, { impegno: 'IMP-0008', 'numero socio': '7', quando: '2026-10-20' })
+    setCell(sheets, SHEETS.commitments, 9, 'chiuso il', '2026-10-25')
+    return sheets
+  }
+
+  it('un impegno «aperto», anche tornato aperto dopo una revoca, non porta le note né la consegna di prima', () => {
+    const sheets = withNotes()
+    addRow(sheets, SHEETS.progressNotes, note('IMP-0006', '2026-10-03', 'Nota di chi lo aveva prima.'))
+    addRow(sheets, SHEETS.deliveries, { impegno: 'IMP-0006', 'numero socio': '7', quando: '2026-10-04' })
+    const { reserved, site } = buildSnapshots(readSheets(sheets, []), today)
+    expect(byId(site.commitments, 'IMP-0006')).toMatchObject({ status: 'open', progress: [], deliveredOn: null })
+    expect(byId(reserved.commitments, 'IMP-0006')).toMatchObject({ progress: [], deliveredOn: null })
+    expect(JSON.stringify(site)).not.toContain('chi lo aveva prima')
+  })
+
+  it('le note di ogni impegno, la più nuova prima, e il giorno della consegna, sul sito e nella Riservata', () => {
+    const warnings: string[] = []
+    const { reserved, site } = buildSnapshots(readSheets(withNotes(), warnings), today)
+    expect(warnings).toEqual([])
+    const notes = [
+      { on: '2026-10-20', text: 'Consegnate le mappe.' },
+      { on: '2026-10-02', text: 'Fatte le prime due mappe.' },
+    ]
+    expect(byId(site.commitments, 'IMP-0008')).toMatchObject({ progress: notes, deliveredOn: '2026-10-20' })
+    expect(byId(reserved.commitments, 'IMP-0008')).toMatchObject({ progress: notes, deliveredOn: '2026-10-20' })
+    expect(byId(site.commitments, 'IMP-0007')).toMatchObject({
+      progress: [{ on: '2026-10-21', text: 'Il banco è pronto.' }],
+      deliveredOn: null,
+    })
+    expect(byId(site.commitments, 'IMP-0006')).toMatchObject({ progress: [], deliveredOn: null })
+    expect(findViolations({ ...reserved, publishedAt: now.toISOString() })).toEqual([])
+    expect(findViolations({ ...site, publishedAt: now.toISOString() }, SITE_SHAPE)).toEqual([])
+    expect(parseSiteSnapshot(JSON.parse(JSON.stringify({ ...site, publishedAt: now.toISOString() })))).toEqual({
+      ...site,
+      publishedAt: now.toISOString(),
+    })
+  })
+
+  it('il giorno della chiusura solo nella Riservata', () => {
+    const { reserved, site } = buildSnapshots(readSheets(withNotes()), today)
+    expect(byId(reserved.commitments, 'IMP-0009')).toMatchObject({ status: 'closed', closedOn: '2026-10-25' })
+    expect(byId(reserved.commitments, 'IMP-0008')?.closedOn).toBeNull()
+    for (const commitment of site.commitments) expect(commitment).not.toHaveProperty('closedOn')
+  })
+
+  it('una nota scartata non finisce in nessuna istantanea; l’avviso dice l’impegno, e la pubblicazione non si ferma', () => {
+    const sheets = withNotes()
+    const bad = ['Scrivimi a socia.vera@example.org', 'Chiamami al 333 123 4567', 'Qz']
+    for (const cosa of bad) addRow(sheets, SHEETS.progressNotes, note('IMP-0008', '2026-10-30', cosa))
+    const warnings: string[] = []
+    const { reserved, site } = buildSnapshots(readSheets(sheets, warnings), today)
+    expect(warnings).toHaveLength(bad.length)
+    for (const warning of warnings) expect(warning).toContain('IMP-0008')
+    const published = JSON.stringify({ reserved, site })
+    for (const cosa of bad) {
+      expect(published).not.toContain(cosa)
+      expect(warnings.join(' ')).not.toContain(cosa)
+    }
+    expect(byId(site.commitments, 'IMP-0008')?.progress).toHaveLength(2)
+    expect(findViolations({ ...reserved, publishedAt: now.toISOString() })).toEqual([])
+    expect(findViolations({ ...site, publishedAt: now.toISOString() }, SITE_SHAPE)).toEqual([])
+  })
+
+  it('al più 10 note per impegno', () => {
+    const sheets = demoSheets(now)
+    for (let day = 1; day <= 12; day++)
+      addRow(
+        sheets,
+        SHEETS.progressNotes,
+        note('IMP-0008', `2026-10-${String(day).padStart(2, '0')}`, `Giorno ${day}.`),
+      )
+    const { site } = buildSnapshots(readSheets(sheets), today)
+    const progress = byId(site.commitments, 'IMP-0008')?.progress ?? []
+    expect(progress).toHaveLength(10)
+    expect(progress[0]).toEqual({ on: '2026-10-12', text: 'Giorno 12.' })
+  })
+
+  it('senza le due schede, come prima di setupBussola: note vuote e nessuna consegna', () => {
+    const { reserved, site } = buildSnapshots({ ...readSheets(withNotes()), progressNotes: [], deliveries: [] }, today)
+    for (const commitment of [...site.commitments, ...reserved.commitments]) {
+      expect(commitment.progress).toEqual([])
+      expect(commitment.deliveredOn).toBeNull()
+    }
+  })
+})
+
+describe('i cantieri con un contatto scritto a mano, per il sito', () => {
+  const project = (id: string, fields: Partial<ProjectRow> = {}): ProjectRow => ({
+    index: 1,
+    id,
+    groupId: 'GDL-orti',
+    title: 'Un cantiere',
+    stage: 'ongoing',
+    lastNews: 'Fissate le date.',
+    nextStep: 'mandare gli inviti',
+    dueOn: null,
+    updatedOn: '2026-10-30',
+    helpWanted: '',
+    ...fields,
+  })
+
+  it('toglie solo i cantieri con una mail o un telefono, e dice codice, colonna e problema', () => {
+    const { projects, removed } = withoutContacts([
+      project('CAN-0001'),
+      project('CAN-0002', { lastNews: 'chiamare il 333 123 4567', helpWanted: 'scrivi a x@example.org' }),
+      project('CAN-0003', { title: 'Orto di mario@example.org' }),
+    ])
+    expect(projects.map((row) => row.id)).toEqual(['CAN-0001'])
+    expect(removed).toEqual([
+      { id: 'CAN-0002', column: 'ultima novità', problem: 'c’è un numero di telefono' },
+      { id: 'CAN-0002', column: 'serve aiuto', problem: 'c’è una mail' },
+      { id: 'CAN-0003', column: 'titolo', problem: 'c’è una mail' },
+    ])
+  })
+
+  it('un cantiere chiuso non conta: sul sito non va comunque', () => {
+    const closed = project('CAN-0004', { stage: 'closed', nextStep: 'x@example.org' })
+    expect(withoutContacts([closed])).toEqual({ projects: [closed], removed: [] })
   })
 })

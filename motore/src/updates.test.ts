@@ -158,3 +158,82 @@ describe('applyUpdates', () => {
     expect(changes[0]?.helpWanted).toBe('Da Struttura, per la sala.')
   })
 })
+
+// TB: ciò che di una risposta va nella scheda «Cantieri» va poi su Cloudflare. Con una mail o un telefono dentro, prima
+// la risposta entrava com'era, e il controllo sull'istantanea fermava la Riservata per tutti.
+describe('una risposta con una mail o un numero di telefono in un testo libero', () => {
+  const outcome = (fields: Partial<UpdateAnswer>) => {
+    const { changes, outcomes } = applyUpdates([response(fields)], groups, projects)
+    return { changes, outcome: outcomes[0]?.outcome }
+  }
+
+  it.each([
+    [
+      'un telefono in «Cosa è successo»',
+      { news: 'Per la sala chiamate il 333 123 4567.' },
+      "c’è un numero di telefono in «Cosa è successo dall'ultima volta?»",
+    ],
+    [
+      'una mail nel prossimo passo',
+      { nextStep: 'scrivere a mario.rossi@example.org' },
+      'c’è una mail in «Qual è il prossimo passo?»',
+    ],
+    [
+      'un telefono nella richiesta di aiuto',
+      { help: 'Sì: sentite Lia, 0544 123456' },
+      'c’è un numero di telefono in «Ti serve aiuto da qualcuno?»',
+    ],
+  ])('%s: non cambia niente, e la risposta resta da controllare col motivo', (_, fields, reason) => {
+    expect(outcome(fields)).toEqual({ changes: [], outcome: `da controllare: ${reason}` })
+  })
+
+  it('nel nome di un cantiere nuovo: il cantiere non nasce', () => {
+    expect(outcome({ project: 'Mercatino, info 333 123 4567', code: DEMO_CODES['GDL-formazione'] })).toEqual({
+      changes: [],
+      outcome: 'da controllare: c’è un numero di telefono in «Cantiere»',
+    })
+  })
+
+  it('accanto all’id di un cantiere che c’è già non conta: il nome scritto nel Modulo non si usa', () => {
+    const { changes, outcome: result } = outcome({ project: 'Rete dei mercati, 333 123 4567 (CAN-0001)' })
+    expect(result).toBe('applicata a CAN-0001')
+    expect(changes[0]).toMatchObject({ id: 'CAN-0001', title: 'Rete dei mercati contadini' })
+  })
+
+  it('in «Chi sei?» non conta: quella risposta resta nel Foglio', () => {
+    expect(outcome({ who: 'Marta, 333 123 4567' }).outcome).toBe('applicata a CAN-0001')
+  })
+
+  it('date e ore non sono telefoni', () => {
+    const { changes, outcome: result } = outcome({ news: 'Ci vediamo il 12/11/2026 alle 18:30, poi il 3.12.2026.' })
+    expect(result).toBe('applicata a CAN-0001')
+    expect(changes[0]?.lastNews).toBe('Ci vediamo il 12/11/2026 alle 18:30, poi il 3.12.2026.')
+  })
+
+  it('viene dopo gli altri controlli: con il codice sbagliato il motivo è il codice', () => {
+    expect(outcome({ code: 'codice-vecchio', news: 'chiamate il 333 123 4567' }).outcome).toBe(
+      'da controllare: codice del gruppo sbagliato',
+    )
+  })
+
+  it('le altre risposte della stessa volta si applicano', () => {
+    const { changes, outcomes } = applyUpdates(
+      [
+        response({ news: 'chiamate il 333 123 4567' }, 'r1'),
+        response({ project: 'Corso di potatura', code: DEMO_CODES['GDL-formazione'] }, 'r2'),
+        response({ news: 'Fissate le date.' }, 'r3'),
+      ],
+      groups,
+      projects,
+    )
+    expect(outcomes.map((item) => item.outcome)).toEqual([
+      "da controllare: c’è un numero di telefono in «Cosa è successo dall'ultima volta?»",
+      'nuovo cantiere CAN-0006',
+      'applicata a CAN-0001',
+    ])
+    expect(changes.map((change) => [change.id, change.lastNews])).toEqual([
+      ['CAN-0006', 'Fissate le date.'],
+      ['CAN-0001', 'Fissate le date.'],
+    ])
+  })
+})

@@ -3,6 +3,7 @@
 // c'è solo per i link che la persona può aprire: degli altri l'HTML ha il titolo, non l'URL.
 import type { ReservedPerson, SiteGroup, SiteLink, SiteSnapshot } from '@bussola/condiviso'
 import { repGroupId } from './identity.ts'
+import { groupLabel } from './ui.tsx'
 
 /**
  * Il nome del GdL di un link, per /link e per /cerca. Se il Foglio dei gruppi non ha quel gruppo (un refuso), resta
@@ -21,7 +22,7 @@ export function audienceLabel(link: SiteLink, groupName: string): string {
     case 'members':
       return 'Lo aprono i soci.'
     case 'group':
-      return `Lo aprono solo i partecipanti del GdL ${groupName}.`
+      return `Lo aprono solo i partecipanti del ${groupLabel(groupName)}.`
     case 'coordination':
       return 'Lo apre solo il Coordinamento.'
   }
@@ -87,7 +88,8 @@ export function LinkPage({ site, person }: { site: SiteSnapshot | null; person: 
       ) : site.links.length === 0 ? (
         <p role="status">Non ci sono ancora link.</p>
       ) : (
-        <div class="card">
+        // «righe»: le righe sotto il titolo, senza scatola, col filo fra l'una e l'altra.
+        <div class="righe">
           {site.links.map((link) => (
             <LinkRow link={link} site={site} canOpen={mine.has(link)} />
           ))}

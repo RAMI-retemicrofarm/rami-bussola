@@ -4,6 +4,11 @@ import AxeBuilder from '@axe-core/playwright'
 import { expect, type Page } from '@playwright/test'
 
 export async function expectDefinitionOfDone(page: Page) {
+  // Le misure si fanno coi caratteri del sito già arrivati (TSa): prima il testo ha quelli del telefono, con altre
+  // larghezze e altezze, e la misura cambierebbe da un giro all'altro.
+  await page.evaluate(async () => {
+    await document.fonts.ready
+  })
   await expect(page.locator('html')).toHaveAttribute('lang', 'it')
 
   // Gli errori gravi di axe, e il testo fuori da ogni landmark: «region» axe la dà come moderata, ma chi si muove fra i
@@ -38,6 +43,11 @@ export async function expectDefinitionOfDone(page: Page) {
   expect(text.body).toBeGreaterThanOrEqual(16)
   expect(text.smallest).toBeGreaterThanOrEqual(13)
   expect(text.tight).toEqual([])
+
+  // Nessun valore che manca finisce a schermo com'è: il 13/11/2026 la pagina della segreteria vera diceva «In ritardo
+  // di undefined giorni».
+  const raw = await page.evaluate(() => document.body.innerText.match(/\b(?:undefined|null|NaN)\b/g) ?? [])
+  expect(raw, 'valori mancanti scritti a schermo').toEqual([])
 
   // Ogni stato ha una parola accanto alla forma.
   const mute = await page

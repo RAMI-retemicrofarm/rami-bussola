@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   countsTowardsDues,
   DEFAULT_DUES_SETTINGS,
+  duesReason,
   findPossibleDuplicate,
   firstFreeYear,
   isFirstQuota,
@@ -389,5 +390,12 @@ describe('matchesFilter', () => {
   it('«In regola» non tiene «già in regola per l’anno dopo», «Da rinnovare» tiene solo da rinnovare', () => {
     expect(all.filter((status) => matchesFilter(status, 'inGoodStanding'))).toEqual(['inGoodStanding'])
     expect(all.filter((status) => matchesFilter(status, 'dueForRenewal'))).toEqual(['dueForRenewal'])
+  })
+})
+
+describe('duesReason', () => {
+  it('è la causale del bonifico, con l’anno e il numero socio, uguale per il sito e per le mail del motore', () => {
+    expect(duesReason(2027, '42')).toBe('tesseramento socio 2027 n. 42')
+    expect(duesReason('2026', '7')).toBe('tesseramento socio 2026 n. 7')
   })
 })

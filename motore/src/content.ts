@@ -8,6 +8,7 @@ import {
   isLinkUrl,
   isLocalDateTime,
   isMeetUrl,
+  normalizeEmail,
   ROLES,
   type CalendarDate,
   type Deadline,
@@ -20,6 +21,7 @@ import {
   type Role,
   type Stage,
 } from '@bussola/condiviso'
+import { isProjectId } from './form.ts'
 
 export type Workbook = {
   /** Tutte le righe della scheda, la prima è l'intestazione; null se la scheda non c'è. */
@@ -172,6 +174,9 @@ export const SHEETS = {
       'ruolo di chi lo prende',
       'sostituto (numero socio)',
       'note',
+      // Da T10: il giorno della chiusura. Non è fra quelle che il giro chiede: sul Foglio vero la aggiunge setupBussola
+      // (google.ts, LATER_COLUMNS), e prima il giro va avanti senza.
+      'chiuso il',
     ],
     [
       'id',
@@ -226,21 +231,44 @@ export const SHEETS = {
     'come si revoca',
     'esito del controllo',
   ]),
-  usage: spec('Uso', ['mese', 'area', 'persone distinte', 'su quante']),
+  // Da T10: ciò che la porta di servizio scrive quando un socio tocca «Mi candido» o «Voglio partecipare», con
+  // giorno e ora. Le scrive solo la porta (door.ts), che le rilegge per fermare il doppio tocco; il giro del motore
+  // non le legge, e se mancano non dice niente.
+  applications: spec('Candidature', ['impegno', 'numero socio', 'quando']),
+  joinRequests: spec('Richieste GdL', ['GdL', 'numero socio', 'quando']),
+  // Da T10, seconda parte: ciò che la porta scrive per chi ha preso un impegno. «A che punto sono» una riga per nota,
+  // «Consegne» una riga per «Ho consegnato», con «confermata il» scritto da «Confermo la consegna». Il giro le legge
+  // per le istantanee; se mancano (prima di setupBussola), valgono vuote.
+  progressNotes: spec('A che punto sono', ['impegno', 'numero socio', 'quando', 'cosa']),
+  deliveries: spec('Consegne', ['impegno', 'numero socio', 'quando', 'confermata il']),
+  // «richieste» da T10: la crea la preparazione, ma il giro non la chiede.
+  usage: spec(
+    'Uso',
+    ['mese', 'area', 'persone distinte', 'su quante', 'richieste'],
+    ['mese', 'area', 'persone distinte', 'su quante'],
+  ),
   settings: spec('Impostazioni', ['voce', 'valore']),
   health: spec('Salute', ['pezzo', 'stato', 'ultimo controllo', 'ultimo aggiornamento', 'nota']),
+  // Da T11b: ciò che chi cura la Bussola legge una volta al mese sui pannelli dei servizi (limits.ts). «Salute» la
+  // scrive il motore, quindi una persona scrive qui, e il motore qui legge e basta.
+  manualChecks: spec('Controlli a mano', ['controllo', 'quanto', 'giorno peggiore', 'fatto il']),
 } as const
 
 /** Il Foglio non ha la forma che il motore si aspetta: si ferma tutto, e lo si dice in «Salute». */
 export class ContentError extends Error {}
 
-export type TableRow = { index: number; get(column: string): unknown }
+export type TableRow = {
+  index: number
+  /** Le celle com'erano quando la scheda si è letta: chi toglie una riga le riguarda prima (cleanup.ts). */
+  cells: readonly unknown[]
+  get(column: string): unknown
+}
 export type Table = { spec: SheetSpec; header: Map<string, number>; rows: TableRow[] }
 
 const normalize = (name: string) => name.trim().toLowerCase()
 const isBlank = (value: unknown) => value === '' || value === null || value === undefined
 
-export function readTable(workbook: Workbook, sheet: SheetSpec): Table {
+export function readTable(workbook: Pick<Workbook, 'values'>, sheet: SheetSpec): Table {
   const values = workbook.values(sheet.name)
   if (!values) throw new ContentError(`Manca la scheda «${sheet.name}».`)
   const header = new Map<string, number>()
@@ -254,6 +282,7 @@ export function readTable(workbook: Workbook, sheet: SheetSpec): Table {
     if (cells.every(isBlank)) return
     rows.push({
       index: i + 1,
+      cells,
       get: (column) => {
         const at = header.get(normalize(column))
         return at === undefined ? '' : cells[at]
@@ -351,6 +380,15 @@ const ROLE_WORDS: Record<string, Role> = {
   'cura della bussola': 'keeper',
 }
 
+/** I ruoli scritti in «ruoli», uno per parola; senza `role` la parola non è un ruolo, e magari è un nome. */
+export function roleWords(written: string): { word: string; role: Role | undefined }[] {
+  return written.split(/[,;·]/).flatMap((part) => {
+    const word = part.trim()
+    const role = ROLE_WORDS[normalize(word)]
+    return word ? [{ word, role: role && ROLES.includes(role) ? role : undefined }] : []
+  })
+}
+
 export type GroupRow = {
   index: number
   id: string
@@ -398,6 +436,13 @@ export function readYesNo(value: unknown): boolean | undefined {
 }
 
 /** `warnings` serve per i campi del sito: la chat che non si apre, il «sì» che non si legge. */
+/**
+ * Un id di GdL che «Voglio partecipare» accetta: senza spazi, di al più 40 caratteri, la forma di `parseJoinPayload`
+ * in condiviso/src/actions.ts (che non la esporta: se cambia lì, cambia qui). Con un altro id la vetrina mostrerebbe il
+ * modulo e la sua richiesta non passerebbe: il GdL resta, e la sua pagina dice di scrivere alla segreteria.
+ */
+export const isJoinGroupId = (id: string) => /^\S{1,40}$/.test(id)
+
 export function readGroups(table: Table, warnings: string[] = []): GroupRow[] {
   // Una scheda «GdL» di prima di T7 non ha la colonna: le chat restano chiuse finché setupBussola non la aggiunge.
   if (!table.header.has('chat aperta ai soci') && table.rows.some((row) => text(row.get('link della chat'))))
@@ -416,9 +461,15 @@ export function readGroups(table: Table, warnings: string[] = []): GroupRow[] {
       if (open && link && !isLinkUrl(link))
         warnings.push(`${where(table, row)}: il «link della chat» non è un link https che si apre: non esce.`)
       if (open && !link) warnings.push(`${where(table, row)}: la chat è aperta ai soci, ma manca il link.`)
+      const id = text(row.get('id'))
+      if (id && !isJoinGroupId(id))
+        warnings.push(
+          `${where(table, row)}: l’id «${id}» ha degli spazi o più di 40 caratteri: «Voglio partecipare» non c’è, ` +
+            'la pagina del gruppo dice di scrivere alla segreteria. Va cambiato qui e in ogni scheda che lo usa.',
+        )
       return {
         index: row.index,
-        id: text(row.get('id')),
+        id,
         name: text(row.get('nome')),
         formKey: text(row.get('codice del gruppo')),
         mission: text(row.get('missione')),
@@ -452,6 +503,12 @@ export function readProjects(table: Table, toCalendarDate: ToCalendarDate, warni
       )
       continue
     }
+    // Si pubblica lo stesso, ma senza il tasto (snapshots.ts): chi lo scrive a mano lo legge in «Salute».
+    if (!isProjectId(id))
+      warnings.push(
+        `${where(table, row)}: l’id «${id}» non è nella forma CAN-0001: il Modulo non ritroverebbe il cantiere, ` +
+          'che esce senza il tasto per aggiornarlo. Cambia l’id nel Foglio.',
+      )
     const date = (column: string) => {
       const value = readCalendarDate(row.get(column), toCalendarDate)
       if (value !== undefined) return value
@@ -474,29 +531,126 @@ export function readProjects(table: Table, toCalendarDate: ToCalendarDate, warni
   return projects
 }
 
-export function readPeople(table: Table, warnings: string[]): PersonRow[] {
+/**
+ * Una mail sola, scritta nuda: una chiocciola, senza spazi, virgole, punti e virgola, due punti né parentesi ad angolo
+ * («Nome <mail>», «mailto:…»). Che esista lo sa solo chi la scrive.
+ */
+export const ONE_EMAIL = /^[^\s@,;:<>]+@[^\s@,;:<>]+$/
+
+/** Fra due gruppi scritti nella stessa cella. Non la «e»: sta nei nomi, come «Orti e Suoli». */
+const GROUP_SEPARATORS = /[,;·/+\n]/
+
+/**
+ * La scheda «Persone della Riservata», che chi cura la Bussola scrive a mano (TB). La stessa mail su più righe è una
+ * persona sola, coi ruoli di tutte: così entra una volta, e in «Uso» conta una volta. Una mail che non si legge come
+ * una mail non entra. Il GdL di un rappresentante si scrive con l'id o col nome della scheda «GdL», come nelle schede
+ * del sito; se manca, non c'è o sono due, la persona entra lo stesso, e «Salute» lo dice con la riga.
+ *
+ * `groups`: i gruppi della scheda «GdL». Chi legge la scheda solo per le mail e i ruoli (l'uso, le condivisioni) passa
+ * null: il gruppo resta vuoto, senza avvisi.
+ */
+export function readPeople(
+  table: Table,
+  warnings: string[],
+  groups: readonly { id: string; name: string }[] | null,
+): PersonRow[] {
+  const groupOf = groups && groupResolver(groups)
+  const groupName = (id: string) => groups?.find((group) => group.id === id)?.name ?? id
   const people: PersonRow[] = []
+  /** Per mail, la persona e la riga in cui c'è il suo GdL: per dire dov'è, se un'altra riga ne porta un altro. */
+  const seen = new Map<string, { person: PersonRow; groupRow: number | null }>()
+  /**
+   * Gli avvisi, nell'ordine delle righe. Si scrivono alla fine, perché quelli sul gruppo valgono per la persona: il
+   * suo gruppo può stare in un'altra riga con la stessa mail, anche più sotto.
+   */
+  const notes: (() => string | null)[] = []
   for (const row of table.rows) {
+    const place = where(table, row)
+    const warn = (message: string | (() => string | null)) =>
+      void notes.push(() => {
+        const said = typeof message === 'string' ? message : message()
+        return said === null ? null : `${place}: ${said}`
+      })
     const email = text(row.get('mail'))
     if (!email) {
-      warnings.push(`${where(table, row)}: manca la mail.`)
+      warn('manca la mail.')
       continue
     }
-    const roles: Role[] = []
-    for (const word of text(row.get('ruoli')).split(/[,;·]/)) {
-      if (!word.trim()) continue
-      const role = ROLE_WORDS[normalize(word)]
-      if (role && ROLES.includes(role)) roles.push(role)
-      else warnings.push(`${where(table, row)}: il ruolo «${word.trim()}» non lo conosco.`)
+    if (!ONE_EMAIL.test(email)) {
+      warn('la mail non si legge: manca la «@», o non è una mail sola. Questa persona non entra.')
+      continue
     }
-    const memberNumber = text(row.get('numero socio'))
-    const groupId = text(row.get('GdL'))
-    people.push({
-      email,
-      memberNumber: memberNumber || null,
-      roles,
-      groupId: roles.includes('rep') && groupId ? groupId : null,
-    })
+    const key = normalizeEmail(email)
+    /** Il gruppo che la persona ha alla fine, e la riga da cui viene: lo sa solo chi ha letto tutte le righe. */
+    const settled = () => {
+      const found = seen.get(key)
+      return found?.person.groupId ? { name: groupName(found.person.groupId), line: (found.groupRow ?? 0) + 1 } : null
+    }
+    const roles: Role[] = []
+    for (const { word, role } of roleWords(text(row.get('ruoli')))) {
+      if (!role) warn(`il ruolo «${word}» non lo conosco.`)
+      else if (!roles.includes(role)) roles.push(role)
+    }
+    const memberNumber = text(row.get('numero socio')) || null
+
+    let groupId: string | null = null
+    if (groupOf && roles.includes('rep')) {
+      const written = text(row.get('GdL'))
+      groupId = groupOf(written)
+      if (!written)
+        warn(() =>
+          settled()
+            ? null
+            : 'è rappresentante ma il GdL è vuoto: finché manca, non ha i tasti del suo gruppo. Scrivi l’id o il ' +
+              'nome del gruppo, come nella scheda «GdL».',
+        )
+      else if (!groupId) {
+        // Non è un gruppo: forse sono due. Vale il primo che c'è, perché la persona abbia almeno i tasti di quello.
+        const parts = written.split(GROUP_SEPARATORS).filter((part) => part.trim())
+        groupId = parts.length > 1 ? (parts.flatMap((part) => groupOf(part) ?? [])[0] ?? null) : null
+        if (groupId)
+          warn(
+            'nel GdL c’è più di un gruppo, ma una persona ne rappresenta uno solo: vale ' +
+              `«${groupName(groupId)}», il primo che c’è nella scheda «GdL».`,
+          )
+        else
+          warn(() => {
+            const group = settled()
+            return (
+              `il GdL «${written}» non c’è nella scheda «GdL»: ` +
+              (group
+                ? `per questa persona vale «${group.name}», della riga ${group.line}.`
+                : 'finché non è l’id o il nome di un gruppo, il rappresentante non ha i tasti del suo gruppo.')
+            )
+          })
+      }
+    }
+
+    const first = seen.get(key)
+    if (!first) {
+      const person: PersonRow = { email, memberNumber, roles, groupId }
+      seen.set(key, { person, groupRow: groupId ? row.index : null })
+      people.push(person)
+      continue
+    }
+    const { person } = first
+    for (const role of roles) if (!person.roles.includes(role)) person.roles.push(role)
+    person.memberNumber ??= memberNumber
+    if (!groupId) continue
+    if (!person.groupId) {
+      person.groupId = groupId
+      first.groupRow = row.index
+    } else if (person.groupId !== groupId) {
+      const line = (first.groupRow ?? 0) + 1
+      warn(
+        `la mail c’è già alla riga ${line} con un altro GdL, ma una persona ne rappresenta uno solo: vale ` +
+          `«${groupName(person.groupId)}», della riga ${line}.`,
+      )
+    }
+  }
+  for (const note of notes) {
+    const warning = note()
+    if (warning) warnings.push(warning)
   }
   return people
 }
@@ -826,7 +980,7 @@ const REFERENT_ROLE_WORDS = [
  * di un ruolo («referente», «co-referente») o con un articolo («la referente»), e dopo vanno con la maiuscola solo
  * organi e gruppi, come in readRole. Un nome al primo posto («Lia referente», «Mario») non passa.
  */
-function referentRoleProblem(role: string, groupNames: readonly string[]): string | null {
+export function referentRoleProblem(role: string, groupNames: readonly string[]): string | null {
   if (ROLE_MARKS.test(role)) return 'niente parentesi, virgole, due punti o chiocciole.'
   const [first = ''] = words(role)
   if (!ROLE_START.test(role) && !REFERENT_ROLE_WORDS.includes(normalize(first)))
@@ -835,12 +989,20 @@ function referentRoleProblem(role: string, groupNames: readonly string[]): strin
   return word ? nameWarning(word) : null
 }
 
-export type ReferentRow = { groupId: string; name: string; role: string; consentSince: CalendarDate | null }
+export type ReferentRow = {
+  groupId: string
+  name: string
+  role: string
+  consentSince: CalendarDate | null
+  /** Da T10: se «mail per la Riservata» è una mail, a cui la porta manda «Voglio partecipare». Mai l'indirizzo. */
+  hasMail: boolean
+}
 
 /**
  * La scheda «Referenti». Il nome esce solo col consenso: la data in «consenso dal», non oltre oggi. Il ruolo esce
- * sempre, quindi si controlla come i ruoli della Riservata: con la maiuscola solo organi e gruppi. «mail per la
- * Riservata» e «numero socio» non si leggono: restano nel Foglio.
+ * sempre, quindi si controlla come i ruoli della Riservata: con la maiuscola solo organi e gruppi. Di «mail per la
+ * Riservata» si tiene solo se c'è una mail, con la regola delle Persone della Riservata; l'indirizzo, come il «numero
+ * socio», resta nel Foglio: lo leggono solo la porta e, da T11b, l'avviso ai referenti (referentEmails).
  */
 export function readReferents(
   table: Table,
@@ -864,14 +1026,45 @@ export function readReferents(
       read.warn(`il ruolo «${role}» non va: ${problem} Intanto esce come «referente».`)
       role = ''
     }
+    const mail = text(row.get('mail per la Riservata'))
+    const hasMail = ONE_EMAIL.test(mail)
+    if (mail && !hasMail)
+      read.warn(
+        'la «mail per la Riservata» non è una mail sola, scritta nuda: «Voglio partecipare» non arriva a questo referente.',
+      )
     referents.push({
       groupId,
       name: text(row.get('nome da mostrare')),
       role: role || 'referente',
       consentSince: read.date('consenso dal', ': il nome non esce') ?? null,
+      hasMail,
     })
   }
   return referents
+}
+
+/**
+ * Le mail dei referenti, per GdL, da «mail per la Riservata» della scheda «Referenti», con la regola di readReferents:
+ * una mail sola, scritta nuda, e la stessa mail una volta per GdL, come è scritta la prima volta. Le leggono la porta,
+ * per «Voglio partecipare» (T10), e da T11b il motore, per l'avviso ai referenti dei cantieri: non vanno mai in
+ * un'istantanea. Senza la scheda, nessuna.
+ */
+export function referentEmails(
+  content: Pick<Workbook, 'values'>,
+  groups: readonly { id: string; name: string }[],
+): Map<string, string[]> {
+  if (!content.values(SHEETS.referents.name)) return new Map()
+  const groupOf = groupResolver(groups)
+  const byGroup = new Map<string, Map<string, string>>()
+  for (const row of readTable(content, SHEETS.referents).rows) {
+    const groupId = groupOf(row.get('GdL'))
+    const email = text(row.get('mail per la Riservata'))
+    if (!groupId || !ONE_EMAIL.test(email)) continue
+    const emails = byGroup.get(groupId) ?? new Map<string, string>()
+    if (!emails.has(normalizeEmail(email))) emails.set(normalizeEmail(email), email)
+    byGroup.set(groupId, emails)
+  }
+  return new Map([...byGroup].map(([groupId, emails]) => [groupId, [...emails.values()]]))
 }
 
 export type MeetingRow = { groupId: string; startsAt: LocalDateTime; meetUrl: string; membersCanSee: boolean }

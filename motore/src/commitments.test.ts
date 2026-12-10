@@ -2,8 +2,13 @@ import { commitmentCoverage, coverageLabel, romeDate } from '@bussola/condiviso'
 import { describe, expect, it } from 'vitest'
 import {
   applyCommitmentResponses,
+  closingChanges,
   commitmentBudget,
+  deliveredOnOf,
+  progressOf,
   readCommitments,
+  readDeliveries,
+  readProgressNotes,
   rowsToWrite,
   type CommitmentRow,
 } from './commitments.ts'
@@ -135,6 +140,17 @@ describe('la scheda «Impegni»', () => {
     )
   })
 
+  it('preso, in corso o consegnato senza l’incaricato: l’avviso, perché la porta non saprebbe chi è (T10)', () => {
+    const ratified = { 'ratifica del Direttivo il': '2026-09-01', 'cantiere o GdL': 'Comunicazione' }
+    for (const stato of ['preso', 'in corso', 'consegnato'])
+      expect(one({ stato, ...ratified }).warnings, stato).toEqual([
+        `«Impegni», riga 2: l’impegno è «${stato}», ma manca «incaricato (numero socio)»: scrivi il numero socio di ` +
+          'chi lo ha preso.',
+      ])
+    expect(one({ stato: 'aperto', ...ratified }).warnings).toEqual([])
+    expect(one({ stato: 'preso', 'incaricato (numero socio)': 34, ...ratified }).warnings).toEqual([])
+  })
+
   it('chi verifica deve essere fra le Persone della Riservata', () => {
     const { warnings } = one({ 'chi verifica (numero socio)': 99 })
     expect(warnings).toEqual(['«Impegni», riga 2: chi verifica (99) non è fra le Persone della Riservata.'])
@@ -205,12 +221,29 @@ describe('la scheda «Impegni»', () => {
     ])
   })
 
+  it('un chiuso senza «anno» ma con «chiuso il» si conta nell’anno della chiusura, senza avviso (T10)', () => {
+    const { commitments, warnings } = read([
+      {
+        id: 'IMP-0004',
+        titolo: 'D',
+        stato: 'chiuso',
+        esito: 'ritirato',
+        'proposto il': '2024-11-02',
+        'ratifica del Direttivo il': '2025-03-01',
+        'chiuso il': '2026-01-12',
+      },
+    ])
+    expect(commitments.map((commitment) => [commitment.year, commitment.closedOn])).toEqual([[2026, '2026-01-12']])
+    expect(warnings).toEqual([])
+  })
+
   it('a capodanno un impegno preso a dicembre resta fra i coperti, e le righe senza anno passano all’anno nuovo', () => {
     const rows = [
       {
         id: 'IMP-0001',
         titolo: 'Preso a dicembre',
         stato: 'preso',
+        'incaricato (numero socio)': 34,
         'cantiere o GdL': 'Comunicazione',
         'proposto il': '2026-12-10',
         'ratifica del Direttivo il': '2026-12-12',
@@ -219,6 +252,7 @@ describe('la scheda «Impegni»', () => {
         id: 'IMP-0002',
         titolo: 'In corso da dicembre',
         stato: 'in corso',
+        'incaricato (numero socio)': 34,
         'cantiere o GdL': 'Comunicazione',
         'proposto il': '2026-12-11',
         'ratifica del Direttivo il': '2026-12-14',
@@ -238,6 +272,7 @@ describe('la scheda «Impegni»', () => {
         titolo: 'Preso nel 2026',
         anno: 2026,
         stato: 'preso',
+        'incaricato (numero socio)': 34,
         'cantiere o GdL': 'Comunicazione',
         'ratifica del Direttivo il': '2026-05-01',
       },
@@ -258,7 +293,12 @@ describe('la scheda «Impegni»', () => {
         'conosco, e non esce.',
     ])
     // Il testo libero del Modulo può portare un nome: esce solo il nome riconosciuto (M7).
-    const named = one({ 'cantiere o GdL': 'Mario Rossi', stato: 'preso', 'ratifica del Direttivo il': '2026-10-01' })
+    const named = one({
+      'cantiere o GdL': 'Mario Rossi',
+      stato: 'preso',
+      'ratifica del Direttivo il': '2026-10-01',
+      'incaricato (numero socio)': 34,
+    })
     expect(named.commitment?.forLabel).toBe('')
     expect(JSON.stringify(named.commitment)).not.toContain('Mario Rossi')
     expect(named.warnings).toHaveLength(2)
@@ -270,7 +310,7 @@ describe('la scheda «Impegni»', () => {
   })
 
   it('un impegno preso senza il ruolo né il cantiere o GdL: l’avviso, perché si mostrerebbe solo «Preso»', () => {
-    const taken = { stato: 'preso', 'ratifica del Direttivo il': '2026-10-01' }
+    const taken = { stato: 'preso', 'ratifica del Direttivo il': '2026-10-01', 'incaricato (numero socio)': 34 }
     expect(one(taken).warnings).toEqual([
       '«Impegni», riga 2: l’impegno è «preso», ma mancano il «ruolo di chi lo prende» e il «cantiere o GdL»: si ' +
         'mostra solo «Preso».',
@@ -319,6 +359,282 @@ describe('la scheda «Impegni»', () => {
       { id: 'IMP-0003', titolo: 'Banco dei semi' },
     ])
     expect(rowsToWrite(commitments)).toEqual(['La cura della Bussola (IMP-0001)', 'Banco dei semi (IMP-0003)'])
+  })
+})
+
+describe('«chiuso il» (T10)', () => {
+  it('il giorno della chiusura, scritto a mano o come lo dà Google', () => {
+    expect(one({ stato: 'chiuso', esito: 'completato', 'chiuso il': '2026-11-22' }).commitment?.closedOn).toBe(
+      '2026-11-22',
+    )
+    expect(one({ 'chiuso il': '22/11/2026' }).commitment?.closedOn).toBe('2026-11-22')
+    expect(one({ 'chiuso il': new Date('2026-11-22T10:00:00Z') }).commitment?.closedOn).toBe('2026-11-22')
+  })
+
+  it('vuoto o illeggibile vale null, senza avvisi', () => {
+    for (const value of ['', 'ieri', '2026-02-30']) {
+      const { commitment, warnings } = one({ 'chiuso il': value })
+      expect(commitment?.closedOn, value).toBeNull()
+      expect(warnings, value).toEqual([])
+    }
+  })
+
+  it('una scheda «Impegni» di prima, senza la colonna, si legge lo stesso: null, senza avvisi', () => {
+    const before = columns.filter((column) => column !== 'chiuso il')
+    const workbook = memoryWorkbook({
+      [SHEETS.commitments.name]: [
+        before,
+        before.map((name) => ({ id: 'IMP-0001', anno: 2026, titolo: 'Prova' })[name] ?? ''),
+      ],
+    })
+    const warnings: string[] = []
+    const [commitment] = readCommitments(readTable(workbook, SHEETS.commitments), {
+      toCalendarDate: romeDate,
+      warnings,
+      groups: GROUPS,
+      projects: PROJECTS,
+      memberNumbers: [],
+      feeVisibleDefault: false,
+      today: TODAY,
+    })
+    expect(commitment).toMatchObject({ id: 'IMP-0001', closedOn: null })
+    expect(warnings).toEqual([])
+  })
+})
+
+describe('le chiusure scritte dal giro (T10, seconda parte)', () => {
+  const sheetOf = (rows: Record<string, unknown>[], header: readonly string[] = columns) =>
+    memoryWorkbook({
+      [SHEETS.commitments.name]: [[...header], ...rows.map((values) => header.map((name) => values[name] ?? ''))],
+    })
+  const close = (
+    rows: Record<string, unknown>[],
+    leftOn: ReadonlyMap<string, string> | null,
+    header: readonly string[] = columns,
+  ) => {
+    const table = readTable(sheetOf(rows, header), SHEETS.commitments)
+    const commitments = readCommitments(table, {
+      toCalendarDate: romeDate,
+      warnings: [],
+      groups: GROUPS,
+      projects: PROJECTS,
+      memberNumbers: ['12', '34'],
+      feeVisibleDefault: false,
+      today: TODAY,
+    })
+    return closingChanges(table, commitments, leftOn, TODAY)
+  }
+  const held = (id: string, stato: string, incaricato: number) => ({
+    id,
+    anno: 2026,
+    titolo: id,
+    stato,
+    'incaricato (numero socio)': incaricato,
+    'ratifica del Direttivo il': '2026-01-10',
+  })
+
+  it('il recesso chiude con «ritirato» i presi e gli in corso dell’incaricato; il consegnato no', () => {
+    const { changes, notes } = close(
+      [held('IMP-0001', 'preso', 7), held('IMP-0002', 'in corso', 7), held('IMP-0003', 'consegnato', 7)],
+      new Map([['7', '2026-10-30']]),
+    )
+    expect(changes).toEqual([
+      { id: 'IMP-0001', index: 1, cells: { stato: 'chiuso', esito: 'ritirato', 'chiuso il': TODAY } },
+      { id: 'IMP-0002', index: 2, cells: { stato: 'chiuso', esito: 'ritirato', 'chiuso il': TODAY } },
+    ])
+    expect(notes).toEqual([
+      '«Impegni», IMP-0001: chiuso con «ritirato»: l’incaricato ha receduto.',
+      '«Impegni», IMP-0002: chiuso con «ritirato»: l’incaricato ha receduto.',
+    ])
+  })
+
+  it('un recesso di oggi chiude; uno futuro, o di un altro socio, no; senza il Foglio soci letto, niente', () => {
+    const rows = [held('IMP-0001', 'preso', 7), held('IMP-0002', 'preso', 8), held('IMP-0003', 'in corso', 9)]
+    const leaving = new Map([
+      ['7', TODAY],
+      ['8', '2026-12-31'],
+    ])
+    expect(close(rows, leaving).changes.map((change) => change.id)).toEqual(['IMP-0001'])
+    expect(close(rows, null)).toEqual({ changes: [], notes: [] })
+  })
+
+  it('un chiuso senza «chiuso il» prende oggi; con la data, o con una data che non si legge, resta com’è', () => {
+    const { changes, notes } = close(
+      [
+        { id: 'IMP-0001', anno: 2026, stato: 'chiuso', esito: 'completato' },
+        { id: 'IMP-0002', anno: 2026, stato: 'chiuso', esito: 'revocato', 'chiuso il': '2026-10-01' },
+        { id: 'IMP-0003', anno: 2026, stato: 'chiuso', 'chiuso il': 'ieri' },
+        { id: 'IMP-0004', anno: 2026, stato: 'chiuso' },
+        { id: 'IMP-0005', anno: 2026, stato: 'aperto' },
+      ],
+      null,
+    )
+    expect(changes).toEqual([
+      { id: 'IMP-0001', index: 1, cells: { 'chiuso il': TODAY } },
+      { id: 'IMP-0004', index: 4, cells: { 'chiuso il': TODAY } },
+    ])
+    expect(notes).toEqual([])
+  })
+
+  it('senza la colonna «chiuso il» si chiude lo stesso, e un avviso solo dice di lanciare setupBussola', () => {
+    const before = columns.filter((column) => column !== 'chiuso il')
+    const { changes, notes } = close(
+      [
+        held('IMP-0001', 'preso', 7),
+        { id: 'IMP-0002', anno: 2026, stato: 'chiuso', esito: 'completato' },
+        { id: 'IMP-0003', anno: 2026, stato: 'chiuso', esito: 'completato' },
+      ],
+      new Map([['7', '2026-10-30']]),
+      before,
+    )
+    expect(changes).toEqual([{ id: 'IMP-0001', index: 1, cells: { stato: 'chiuso', esito: 'ritirato' } }])
+    expect(notes).toEqual([
+      '«Impegni», IMP-0001: chiuso con «ritirato»: l’incaricato ha receduto.',
+      'In «Impegni» manca la colonna «chiuso il»: lancia setupBussola.',
+    ])
+    // Senza chiusi, niente avviso.
+    expect(close([held('IMP-0001', 'preso', 7)], null, before).notes).toEqual([])
+  })
+})
+
+/** Una scheda della porta con le righe date per nome. */
+function portSheet(spec: typeof SHEETS.progressNotes | typeof SHEETS.deliveries, rows: Record<string, unknown>[]) {
+  const workbook = memoryWorkbook({
+    [spec.name]: [[...spec.columns], ...rows.map((values) => spec.columns.map((name) => values[name] ?? ''))],
+  })
+  return readTable(workbook, spec)
+}
+
+describe('«A che punto sono» (T10)', () => {
+  const note = (values: Record<string, unknown>) => ({
+    impegno: 'IMP-0003',
+    'numero socio': '7',
+    quando: new Date('2026-11-20T09:30:00Z'),
+    cosa: 'Fatte le prime due mappe.',
+    ...values,
+  })
+
+  it('una nota per riga: l’impegno, il giorno di «quando» e il testo pulito; il numero socio non esce', () => {
+    const warnings: string[] = []
+    const notes = readProgressNotes(
+      portSheet(SHEETS.progressNotes, [
+        note({}),
+        note({ impegno: 'IMP-0004', quando: '21/11/2026', cosa: ' Due\n righe ' }),
+      ]),
+      romeDate,
+      warnings,
+    )
+    expect(notes).toEqual([
+      { commitmentId: 'IMP-0003', on: '2026-11-20', text: 'Fatte le prime due mappe.', index: 1 },
+      { commitmentId: 'IMP-0004', on: '2026-11-21', text: 'Due righe', index: 2 },
+    ])
+    expect(warnings).toEqual([])
+  })
+
+  it('una nota che non passa la pulizia, o con un contatto, si scarta: l’avviso dice l’impegno, mai il testo', () => {
+    const warnings: string[] = []
+    const texts = [
+      'ok',
+      'Scrivimi a socia@example.org',
+      'Chiamami al 333 123 4567',
+      'a'.repeat(501),
+      'A metà\u0007strada',
+      '',
+    ]
+    const notes = readProgressNotes(
+      portSheet(
+        SHEETS.progressNotes,
+        texts.map((cosa) => note({ cosa })),
+      ),
+      romeDate,
+      warnings,
+    )
+    expect(notes).toEqual([])
+    expect(warnings).toHaveLength(texts.length)
+    for (const warning of warnings) {
+      expect(warning).toMatch(/^«A che punto sono», riga \d+: la nota di IMP-0003 non esce/)
+      for (const text of texts.filter(Boolean)) expect(warning).not.toContain(text)
+      expect(warning).not.toContain('@')
+      expect(warning).not.toContain('333')
+    }
+  })
+
+  it('un impegno fuori forma, o un giorno che manca o non si legge: la nota si scarta, con l’avviso', () => {
+    const warnings: string[] = []
+    const notes = readProgressNotes(
+      portSheet(SHEETS.progressNotes, [
+        note({ impegno: 'Tesseramento' }),
+        note({ quando: '' }),
+        note({ quando: 'ieri' }),
+      ]),
+      romeDate,
+      warnings,
+    )
+    expect(notes).toEqual([])
+    expect(warnings).toHaveLength(3)
+    expect(warnings[0]).not.toContain('Tesseramento')
+    expect(warnings.join(' ')).not.toContain('mappe')
+  })
+
+  it('per un impegno: le sue note, la più nuova prima, al più 10; a parità di giorno, la riga più in basso', () => {
+    const rows = Array.from({ length: 12 }, (_, i) =>
+      note({ quando: `2026-11-${String(10 + i).padStart(2, '0')}`, cosa: `Nota numero ${i + 1}.` }),
+    )
+    rows.push(note({ impegno: 'IMP-0004', quando: '2026-11-30', cosa: 'Di un altro impegno.' }))
+    rows.push(note({ quando: '2026-11-21', cosa: 'La seconda dello stesso giorno.' }))
+    const notes = readProgressNotes(portSheet(SHEETS.progressNotes, rows), romeDate, [])
+    const shown = progressOf('IMP-0003', notes)
+    expect(shown).toHaveLength(10)
+    expect(shown.slice(0, 3)).toEqual([
+      { on: '2026-11-21', text: 'La seconda dello stesso giorno.' },
+      { on: '2026-11-21', text: 'Nota numero 12.' },
+      { on: '2026-11-20', text: 'Nota numero 11.' },
+    ])
+    expect(shown.at(-1)).toEqual({ on: '2026-11-13', text: 'Nota numero 4.' })
+    expect(progressOf('IMP-0004', notes)).toEqual([{ on: '2026-11-30', text: 'Di un altro impegno.' }])
+    expect(progressOf('IMP-0009', notes)).toEqual([])
+  })
+})
+
+describe('«Consegne» (T10)', () => {
+  const delivery = (values: Record<string, unknown>) => ({
+    impegno: 'IMP-0003',
+    'numero socio': '7',
+    quando: new Date('2026-11-20T09:30:00Z'),
+    'confermata il': '',
+    ...values,
+  })
+
+  it('il giorno della consegna è quello dell’ultima riga dell’impegno', () => {
+    const warnings: string[] = []
+    const deliveries = readDeliveries(
+      portSheet(SHEETS.deliveries, [
+        delivery({ quando: '2026-11-25' }),
+        delivery({ impegno: 'IMP-0004', quando: '2026-11-26' }),
+        delivery({ quando: '2026-11-21', 'confermata il': '2026-11-22' }),
+      ]),
+      romeDate,
+      warnings,
+    )
+    expect(warnings).toEqual([])
+    expect(deliveredOnOf('IMP-0003', deliveries)).toBe('2026-11-21')
+    expect(deliveredOnOf('IMP-0004', deliveries)).toBe('2026-11-26')
+    expect(deliveredOnOf('IMP-0009', deliveries)).toBeNull()
+  })
+
+  it('un impegno fuori forma, o un giorno che manca o non si legge: la riga non conta, con l’avviso', () => {
+    const warnings: string[] = []
+    const deliveries = readDeliveries(
+      portSheet(SHEETS.deliveries, [
+        delivery({ impegno: 'imp-3' }),
+        delivery({ quando: '' }),
+        delivery({ quando: 'ieri' }),
+      ]),
+      romeDate,
+      warnings,
+    )
+    expect(deliveries).toEqual([])
+    expect(warnings).toHaveLength(3)
   })
 })
 
@@ -460,5 +776,50 @@ describe('le risposte del Modulo «Proponi un impegno»', () => {
     expect(apply([response({ feeVisible: '' })]).changes[0]?.cells['compenso visibile ai soci']).toBe('no')
     expect(apply([response({ feeVisible: '' })], true).changes[0]?.cells['compenso visibile ai soci']).toBe('sì')
     expect(apply([response({ feeVisible: 'Sì' })]).changes[0]?.cells['compenso visibile ai soci']).toBe('sì')
+  })
+
+  // TB: i quattro testi liberi della scheda vanno nella Riservata, e dopo la ratifica sul sito. Con una mail o un
+  // telefono dentro, prima la riga si completava, e il controllo sull'istantanea fermava la Riservata per tutti.
+  it.each([
+    [
+      'un telefono in «Cosa si fa?»',
+      { what: 'Tiene i Fogli. Per dubbi: 333 123 4567.' },
+      'c’è un numero di telefono in «Cosa si fa?»',
+    ],
+    [
+      'una mail in «Cosa consegni?»',
+      { deliverables: 'Un resoconto a mario.rossi@example.org' },
+      'c’è una mail in «Cosa consegni?»',
+    ],
+    [
+      'un telefono in «come si lascia»',
+      { leave: 'Avvisando al 0544 123456' },
+      'c’è un numero di telefono in «Se serve smettere: come si lascia?»',
+    ],
+    [
+      'una mail in «come si revoca»',
+      { revoke: 'Scrivendo a direttivo@example.org' },
+      'c’è una mail in «E come si revoca?»',
+    ],
+  ])('%s: la riga non si completa, e la risposta va in «Da controllare» col motivo', (_, fields, reason) => {
+    const { changes, outcomes } = apply([response(fields)])
+    expect(changes).toEqual([])
+    expect(outcomes.map((item) => item.outcome)).toEqual([`da controllare: ${reason}`])
+  })
+
+  it('la mail di chi propone sta nella sua domanda, e resta nel Foglio: non ferma la risposta', () => {
+    const { outcomes, changes } = apply([response()])
+    expect(outcomes[0]?.outcome).toBe('applicata a IMP-0001')
+    expect(changes[0]?.cells['proposto da (mail)']).toBe(DEMO_COMMITMENT_ANSWER.proposerEmail)
+  })
+
+  it('un numero in «Per quale cantiere o GdL?» non ferma la risposta: da lì esce solo un nome riconosciuto', () => {
+    expect(apply([response({ for: 'Comunicazione, 333 123 4567' })]).outcomes[0]?.outcome).toBe('applicata a IMP-0001')
+  })
+
+  it('il controllo sui contatti viene dopo gli altri', () => {
+    expect(apply([response({ verifier: '99', what: 'chiamate il 333 123 4567' })]).outcomes[0]?.outcome).toBe(
+      'da controllare: chi verifica (99) non è fra le Persone della Riservata',
+    )
   })
 })

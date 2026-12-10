@@ -7,6 +7,7 @@ const snapshot: ReservedSnapshot = {
   version: 1,
   publishedAt: '2026-10-18T19:00:00.000Z',
   staleDays: 30,
+  officePageUrl: 'https://script.google.com/a/macros/example.org/s/demo/exec',
   groups: [
     {
       id: 'GDL-orti',
@@ -88,6 +89,14 @@ describe('parseReservedSnapshot', () => {
     expect(parseReservedSnapshot(value)).toBeNull()
   })
 
+  it('la pagina della segreteria è solo un indirizzo di Apps Script; un’istantanea di prima di T9 si legge senza', () => {
+    const { officePageUrl, ...before } = snapshot
+    expect(officePageUrl).toMatch(/^https:\/\/script\.google\.com\//)
+    expect(parseReservedSnapshot(before)?.officePageUrl).toBeNull()
+    for (const url of ['https://script.google.com.example.org/x', 'http://script.google.com/x', 'https://example.org/'])
+      expect(parseReservedSnapshot({ ...snapshot, officePageUrl: url })?.officePageUrl).toBeNull()
+  })
+
   it('scarta un cantiere con uno stato che non conosce, e tiene gli altri', () => {
     const value = { ...snapshot, projects: [...snapshot.projects, { ...snapshot.projects[0], stage: 'chissà' }] }
     expect(parseReservedSnapshot(value)?.projects).toHaveLength(1)
@@ -104,6 +113,7 @@ describe('parseReservedSnapshot', () => {
     const t1 = { version, publishedAt, staleDays, groups, projects, people }
     expect(parseReservedSnapshot(t1)).toEqual({
       ...t1,
+      officePageUrl: null,
       groups: groups.map((group) => ({ ...group, newMeetingUrl: null })),
       deadlines: [],
       resolutions: [],

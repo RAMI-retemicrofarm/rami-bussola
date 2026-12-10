@@ -2,6 +2,7 @@
 // prima; niente mail di promemoria. Ogni notte il motore lo allinea alla scheda «Scadenze»: crea, aggiorna, toglie le
 // fatte. Il calendario entra come `DeadlineCalendar`; in Apps Script lo fa CalendarApp (google.ts).
 import type { CalendarDate, Deadline } from '@bussola/condiviso'
+import { HEALTH, type HealthRow } from './cycle.ts'
 
 export const CALENDAR_NAME = 'Scadenze RAMI'
 export const REMINDER_DAYS = 7
@@ -74,4 +75,32 @@ export function syncDeadlineCalendar(
   for (const item of plan.update) calendar.update(item.id, item.title, item.date)
   for (const id of plan.remove) calendar.remove(id)
   return { created: plan.create.length, updated: plan.update.length, removed: plan.remove.length }
+}
+
+/** Quanto di un errore finisce in «Salute». */
+const PROBLEM_CHARS = 160
+/** L'errore in breve, senza il punto in fondo: il punto lo mette la nota. */
+const sentence = (error: string) => error.slice(0, PROBLEM_CHARS).replace(/[\s.]+$/, '')
+
+/** Da T11b: com'è andato l'allineamento della notte, per «Salute». Prima restava solo nel registro delle esecuzioni. */
+export function calendarHealth(
+  outcome: { created: number; updated: number; removed: number } | { error: string },
+): HealthRow {
+  const piece = HEALTH.calendar
+  if ('error' in outcome)
+    return {
+      piece,
+      status: 'da guardare',
+      note: `Non allineato alla scheda «Scadenze»: ${sentence(outcome.error)}. Riprovo la notte dopo.`,
+    }
+  const { created, updated, removed } = outcome
+  const changed = created + updated + removed > 0
+  return {
+    piece,
+    status: 'a posto',
+    note: changed
+      ? `Allineato alla scheda «Scadenze»: creati ${created}, aggiornati ${updated}, tolti ${removed}.`
+      : 'Uguale alla scheda «Scadenze».',
+    updated: changed,
+  }
 }

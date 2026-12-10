@@ -9,7 +9,8 @@ describe('cellValue', () => {
   })
 
   it('una risposta che il Foglio leggerebbe come numero, data, ora o vero/falso resta testo', () => {
-    for (const value of ['15/11', '1.200', '12:30', '3', '15/11/2026 18:30', '20 %', 'vero', 'FALSE'])
+    // «30/10/2026» è il giorno dell'ultima registrazione in «Salute»: resta testo, senza un'ora che nessuno ha scritto.
+    for (const value of ['15/11', '1.200', '12:30', '3', '15/11/2026 18:30', '30/10/2026', '20 %', 'vero', 'FALSE'])
       expect(cellValue(value), value).toBe(`'${value}`)
   })
 

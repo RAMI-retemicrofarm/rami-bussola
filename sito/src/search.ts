@@ -1,6 +1,6 @@
-// La ricerca di /cerca, sul server: fra i GdL, i cantieri e i link. Senza accenti e senza maiuscole, ogni parola
-// cercata deve esserci; prima vengono quelli con le parole nel titolo.
-import type { ReservedProject, SiteGroup, SiteLink } from '@bussola/condiviso'
+// La ricerca di /cerca, sul server: fra i GdL, i cantieri, gli impegni della bacheca (da T10) e i link. Senza accenti
+// e senza maiuscole, ogni parola cercata deve esserci; prima vengono quelli con le parole nel titolo.
+import type { ReservedProject, SiteCommitment, SiteGroup, SiteLink } from '@bussola/condiviso'
 
 /** Le ricerche più lunghe si tagliano: nessuno cerca cento caratteri. */
 export const MAX_QUERY = 100
@@ -12,11 +12,21 @@ const wordsOf = (query: string) =>
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean)
 
-export type SearchResults = { groups: SiteGroup[]; projects: ReservedProject[]; links: SiteLink[] }
+export type SearchResults = {
+  groups: SiteGroup[]
+  projects: ReservedProject[]
+  commitments: SiteCommitment[]
+  links: SiteLink[]
+}
 
 export function search(
   query: string,
-  data: { groups: readonly SiteGroup[]; projects: readonly ReservedProject[]; links: readonly SiteLink[] },
+  data: {
+    groups: readonly SiteGroup[]
+    projects: readonly ReservedProject[]
+    commitments?: readonly SiteCommitment[]
+    links: readonly SiteLink[]
+  },
   groupName: (id: string) => string = (id) => id,
 ): SearchResults {
   const words = wordsOf(query.slice(0, MAX_QUERY))
@@ -43,6 +53,11 @@ export function search(
       data.projects,
       (project) => project.title,
       (project) => `${groupName(project.groupId)} ${project.nextStep} ${project.lastNews}`,
+    ),
+    commitments: find(
+      data.commitments ?? [],
+      (commitment) => commitment.title,
+      (commitment) => `${commitment.forLabel} ${commitment.what}`,
     ),
     links: find(
       data.links,

@@ -6,6 +6,7 @@
 import { romeDate } from '@bussola/condiviso'
 import { SHEETS } from './content.ts'
 import type { CommitmentAnswer } from './form.ts'
+import { MANUAL_LIMITS } from './limits.ts'
 import { measureCells, MEASURES } from './measures.ts'
 
 const DAY = 86_400_000
@@ -440,7 +441,13 @@ export function demoSheets(now: Date): Record<string, unknown[][]> {
         GdL: 'GDL-orti',
       }),
       row(people, { id: 'PER-03', mail: DEMO_EMAILS.office, ruoli: 'segreteria' }),
-      row(people, { id: 'PER-04', mail: DEMO_EMAILS.externalRep, ruoli: 'rappresentante', GdL: 'GDL-semi' }),
+      // Il gruppo scritto col nome, come lo scrive a mano chi cura la Bussola (TB): vale quanto l'id.
+      row(people, {
+        id: 'PER-04',
+        mail: DEMO_EMAILS.externalRep,
+        ruoli: 'rappresentante',
+        GdL: 'Semi e Biodiversità',
+      }),
       row(people, { id: 'PER-05', mail: DEMO_EMAILS.keeper, ruoli: 'cura della Bussola, Direttivo' }),
     ],
     // Senza formule in «variazione»: è un Foglio finto, e il motore la scheda non la legge.
@@ -555,13 +562,22 @@ export function demoSheets(now: Date): Record<string, unknown[][]> {
         link: 'https://calendar.example.org/rami',
       }),
     ],
+    // Da T10: le note di «A che punto sono» e le consegne le scrive la porta; qui ci sono, vuote.
+    [SHEETS.progressNotes.name]: [[...SHEETS.progressNotes.columns]],
+    [SHEETS.deliveries.name]: [[...SHEETS.deliveries.columns]],
     [SHEETS.usage.name]: [[...SHEETS.usage.columns]],
     [SHEETS.settings.name]: [
       [...SHEETS.settings.columns],
       ['giorni per fermo', 30],
       ['link della segreteria', DEMO_OFFICE_URL],
       ['compenso visibile ai soci', 'no'],
+      ['giorni di preavviso', 25],
     ],
     [SHEETS.health.name]: [[...SHEETS.health.columns]],
+    // Come li lascia la preparazione: le quattro righe, ancora da scrivere.
+    [SHEETS.manualChecks.name]: [
+      [...SHEETS.manualChecks.columns],
+      ...MANUAL_LIMITS.map(({ label }) => [label, '', '', '']),
+    ],
   }
 }

@@ -14,15 +14,3 @@ export function checkSharing(): void {
     }),
   )
 }
-
-/** La ricerca delle mail tornate indietro che userà «Salute»: la prova dice se le trova tutte. */
-export const BOUNCE_QUERY = 'from:(mailer-daemon@googlemail.com OR mailer-daemon@google.com) newer_than:7d'
-
-export function checkBounces(): void {
-  const threads = GmailApp.search(BOUNCE_QUERY, 0, 50)
-  const found = threads.map((thread) => ({
-    subject: thread.getFirstMessageSubject(),
-    date: thread.getLastMessageDate().toISOString(),
-  }))
-  console.log(JSON.stringify({ query: BOUNCE_QUERY, found }))
-}

@@ -1,10 +1,12 @@
 // KV visto dal motore: l'API REST di Cloudflare, chiamata con UrlFetchApp. Il token tocca solo il KV della Bussola, in
 // lettura e scrittura, e sta nelle proprietà dello script, mai nel codice. Da T7 il motore elenca e cancella anche le
-// chiavi dell'uso, il primo del mese (usage.ts).
+// chiavi dell'uso, il primo del mese (usage.ts); da T8 rilegge le due istantanee che esporta (exports.ts).
 
 export type KvStore = {
   /** `expirationTtl`: dopo quanti secondi la chiave sparisce da sola. */
   put(key: string, value: string, options?: { expirationTtl?: number }): void
+  /** Null se la chiave non c'è. */
+  get(key: string): string | null
   /** I nomi delle chiavi che cominciano con `prefix`, tutte. */
   list(prefix: string): string[]
   delete(keys: readonly string[]): void
@@ -16,7 +18,7 @@ export type CloudflareKvConfig = {
   apiToken: string
 }
 
-export type HttpResponse = { getResponseCode(): number; getContentText(): string }
+export type HttpResponse = { getResponseCode(): number; getContentText(charset?: string): string }
 /** Le opzioni di UrlFetchApp che servono qui, senza i tipi di Google: chi importa il motore nelle E2E non li ha. */
 export type HttpRequest = {
   method: 'get' | 'put' | 'post'
@@ -47,6 +49,19 @@ export function cloudflareKv(config: CloudflareKvConfig, fetch: HttpFetch): KvSt
         { method: 'put', contentType: 'text/plain; charset=utf-8', payload: value },
         `scrivendo ${key}`,
       )
+    },
+    get(key) {
+      const response = fetch(`${base}/values/${encodeURIComponent(key)}`, {
+        method: 'get',
+        headers,
+        muteHttpExceptions: true,
+      })
+      const code = response.getResponseCode()
+      if (code === 404) return null
+      // Cloudflare dà il valore com'è, senza dire in che alfabeto è scritto: il motore lo scrive in UTF-8.
+      const body = response.getContentText('UTF-8')
+      if (code !== 200) throw new Error(`KV ha risposto ${code} leggendo ${key}: ${body.slice(0, 300)}`)
+      return body
     },
     list(prefix) {
       const names: string[] = []

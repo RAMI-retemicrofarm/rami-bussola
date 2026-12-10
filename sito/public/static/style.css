@@ -1,22 +1,119 @@
-/* Il sistema visivo della Bussola: i token e le misure di docs/design/sistema.md. Solo tema chiaro, caratteri di
-   sistema, nessuno stile in linea (la CSP non li lascia passare). */
+/* Il foglio di stile della vetrina della Bussola, con lo stile di casa della Bottega 0.2 («Bustina di semi») tradotto
+   nel CSS che la vetrina ha già (ADR 0005). Nessuno stile in linea: la CSP non li lascia passare.
+
+   Le traduzioni, e perché:
+   - i colori sono scritti in esadecimale e non in oklch() né in color-mix(): i telefoni di qualche anno fa (Safari
+     sotto iOS 15.4 e 16.2, Chrome sotto 111) non li capiscono e lascerebbero la pagina senza colori;
+   - il focus è un contorno pieno da 3 px, staccato di 2 px: più visibile di quello da 2 px dello stile di casa;
+   - nessun testo sta sotto i 13 px: l'etichetta in maiuscolo è da 13 px e non da 12;
+   - solo il tema chiaro, come prima: il tema scuro non è stato chiesto;
+   - il movimento è solo il tasto che scende sulla sua ombra; con «riduci movimento» niente si sposta e niente ha
+     passaggi (in fondo al foglio);
+   - i tre caratteri sono ospitati nel sito, in /static/caratteri/, con la loro licenza accanto (SIL Open Font
+     License 1.1, e il README di codice/): la CSP lascia passare solo ciò che viene dal sito stesso, e sui telefoni
+     lenti il testo compare subito col carattere di sistema (font-display: swap);
+   - Young Serif e DM Mono hanno un peso solo (400): dove li usano, il grassetto non si chiede mai, che il browser lo
+     inventerebbe ingrossando le lettere;
+   - Young Serif scrive di suo le cifre all'antica («1.» sembra «ı.», e 3, 4, 5, 7 e 9 scendono sotto la riga): nei
+     titoli si chiedono quelle diritte, che il carattere ha (font-variant-numeric: lining-nums);
+   - la casella spuntata è a inchiostro e non color pisello: il pisello sulla scheda sta sotto il 3:1 che vale per i
+     contorni dei controlli;
+   - TSb: gli spazi (margini, riempimenti, distanze fra gli elementi) stanno sulla scala di casa, 4·8·12·16·24·32·48;
+     6, 10 e 14 px non ci sono più, e la prova del foglio lo controlla. Restano fuori scala poche misure che
+     compensano l'ombra da 3 px o il filo da 2 px (elencate in docs/design/sistema.md);
+   - TSb: il colore attenuato (--muted-foreground) è solo di ciò che si può non leggere: sottotitoli, versioni e
+     spiegazioni (.sub, .piccolo), nomi dei dati (dl.dati dt), tasto spento e voci non scelte della barra; da TSe
+     anche la riga sotto il titolo di una riga che si apre (h3 > a.voce), che dice solo che è un link, mentre il titolo
+     resta a inchiostro. Quel che fa decidere (.small, .gruppo) è a inchiostro; la prova del foglio elenca le regole
+     che usano il colore attenuato;
+   - TSb: i gruppi che si aprono (details.sezione) animano solo la freccia (che gira) e lo scendere del contenuto di
+     4 px, con le stesse durate del tasto; l'altezza non si anima, e con «riduci movimento» si apre di colpo. */
 :root {
   color-scheme: light;
-  --paper: #fbf7ee;
-  --card: #fffdf8;
-  --ink: #2a2620;
-  --muted: #5e564a;
-  --brand: #2d4a36;
-  --brand-tint: #e2eee1;
-  --ok: #2d6a3e;
-  --warn: #85550a;
-  --warn-tint: #f6ebd3;
-  --bad: #a3321f;
-  --bad-tint: #f7e3dd;
-  --rule: #d9cfba;
-  --line-ui: #8a7f6a;
-  --focus: #1d5fa8;
+
+  /* I colori di casa, di giorno. */
+  --carta: #fbf3df;
+  --carta-chiara: #fffaee;
+  --carta-scura: #f1e6c8;
+  --terra: #4a3428;
+  --terra-chiara: #725c4e;
+  --pisello: #bfd8a5;
+  --carota: #f6c19a;
+  --ravanello: #f2b8b5;
+  --mais: #f5de8c;
+  --cielo: #bcd9e6;
+  --peperone: #b0412e;
+
+  /* I ruoli, coi nomi dello stile di casa. */
+  --radius: 6px;
+  --background: var(--carta);
+  --foreground: var(--terra);
+  --card: var(--carta-chiara);
+  --card-foreground: var(--terra);
+  --primary: var(--pisello);
+  --primary-foreground: var(--terra);
+  --secondary: var(--carota);
+  --secondary-foreground: var(--terra);
+  --muted: var(--carta-scura);
+  --muted-foreground: var(--terra-chiara);
+  --accent: var(--carta-scura);
+  --accent-foreground: var(--terra);
+  --destructive: var(--peperone);
+  --border: var(--terra);
+  --input: var(--terra);
+  --ring: var(--terra);
+  --success: var(--pisello);
+  --warning: var(--mais);
+  --info: var(--cielo);
+  --error: var(--ravanello);
+  /* Il filo da 1 px fra le righe: il contorno al 40% sulla carta chiara, già mescolato (niente color-mix). */
+  --filo: #b7ab9f;
+
+  /* Le ombre nette. */
+  --ombra: var(--terra);
+  --shadow-netta: 3px 3px 0 0 var(--ombra);
+  --shadow-su: 4px 4px 0 0 var(--ombra);
+
+  /* Il movimento: solo il tasto. */
+  --durata-premuto: 100ms;
+  --durata-passaggio: 150ms;
+  --curva-arrivo: cubic-bezier(0.2, 0.7, 0.3, 1);
+  --distanza-su: 1px;
+  --distanza-premuto: 3px;
+  --distanza-apre: 4px;
+
+  /* I caratteri: tre famiglie ospitate, con dietro quelle di sistema. */
+  --font-display: 'Young Serif', Georgia, 'Times New Roman', serif;
+  --font-sans: 'Figtree', -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: 'DM Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
   --bar: 66px;
+}
+
+/* I tre caratteri, ospitati nel sito (la CSP lascia passare solo ciò che viene dal sito stesso). Solo l'alfabeto
+   latino, che ha tutto l'italiano. Il testo compare subito col carattere di sistema, poi cambia. */
+@font-face {
+  font-family: 'Young Serif';
+  src: url('/static/caratteri/young-serif-latin-400-normal.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Figtree';
+  src: url('/static/caratteri/figtree-latin-wght-normal.woff2') format('woff2');
+  font-weight: 300 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'DM Mono';
+  src: url('/static/caratteri/dm-mono-latin-400-normal.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
 }
 
 * {
@@ -25,13 +122,15 @@
 
 html {
   font-size: 17px;
+  /* Il fuoco che arriva col tasto Tab non finisce sotto la barra fissa in basso. */
+  scroll-padding-bottom: calc(var(--bar) + env(safe-area-inset-bottom) + 16px);
 }
 
 body {
   margin: 0;
-  background: var(--paper);
-  color: var(--ink);
-  font-family: -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
   line-height: 1.45;
   padding-bottom: calc(var(--bar) + env(safe-area-inset-bottom));
   overflow-wrap: break-word;
@@ -49,32 +148,79 @@ main {
   padding-top: 12px;
 }
 
+/* «Bussola» nel carattere dei titoli, «· RAMI» come un'etichetta scritta a macchina. Il marchio sta tutto su una riga:
+   col puntino a capo, «· RAMI» cominciava la riga sotto e sembrava un'altra cosa. A 160 px (320 px con lo zoom al 200%)
+   si fa un po' più piccolo, nel blocco dello zoom in fondo al foglio, per starci intero. */
 .marchio {
   margin: 0;
-  color: var(--brand);
-  font-weight: 800;
-  font-size: 19px;
+  white-space: nowrap;
+  color: var(--foreground);
+  font-family: var(--font-display);
+  font-variant-numeric: lining-nums;
+  font-weight: 400;
+  font-size: 20px;
+}
+
+.marchio .small {
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
 main {
   padding-bottom: 16px;
 }
 
+/* Young Serif ha un peso solo: mai il grassetto, che il browser inventerebbe. */
 h1 {
-  font-size: 27px;
-  line-height: 1.2;
-  margin: 26px 0 4px;
+  font-family: var(--font-display);
+  font-variant-numeric: lining-nums;
+  font-weight: 400;
+  font-size: 30px;
+  line-height: 1.15;
+  margin: 24px 0 8px;
 }
 
 h2 {
-  font-size: 19px;
-  line-height: 1.3;
-  margin: 26px 0 10px;
+  font-family: var(--font-display);
+  font-variant-numeric: lining-nums;
+  font-weight: 400;
+  font-size: 21px;
+  line-height: 1.25;
+  margin: 28px 0 8px;
+}
+
+/* Il titolo di una sezione della pagina: un filo da 2 px d'inchiostro sopra, e sotto le righe senza scatola. Solo i
+   titoli figli diretti di main: quelli dentro una scheda hanno la loro fascia, e quelli dentro un gruppo che si apre
+   (details.sezione) la loro testata. Anche il titolo che apre una `section` senza scatola (i risultati di Cerca, «I
+   tuoi impegni») è il titolo di una sezione della pagina. Subito sotto il titolo della pagina (h1) il titolo sta più
+   vicino, perché il filo basta a separare. */
+main > h2,
+main > section:not(.card) > h2 {
+  margin-top: 32px;
+  padding-top: 12px;
+  border-top: 2px solid var(--border);
+}
+
+main > h1 + h2 {
+  margin-top: 16px;
+}
+
+/* Un grassetto dentro un titolo resta a 400, come il titolo. */
+h1 b,
+h1 strong,
+h2 b,
+h2 strong {
+  font-weight: inherit;
 }
 
 h3,
+h4,
 .scheda-titolo {
-  font-size: 18px;
+  font-size: 17px;
+  font-weight: 600;
   line-height: 1.3;
   margin: 0 0 4px;
 }
@@ -84,26 +230,39 @@ p {
 }
 
 .sub {
-  color: var(--muted);
-  margin: 0 0 14px;
+  color: var(--muted-foreground);
+  margin: 0 0 16px;
 }
 
+/* Il testo piccolo che fa decidere (date, gruppi, stati, quantità, «chi lo può aprire») è a inchiostro. Il colore
+   attenuato resta a `.piccolo`: «aggiornato il…», in fondo a una sezione o a una pagina, che si può non leggere. */
 .small,
 .piccolo {
   font-size: 14px;
-  color: var(--muted);
 }
 
+.small {
+  color: var(--foreground);
+}
+
+.piccolo {
+  color: var(--muted-foreground);
+}
+
+/* I link sono a inchiostro e si riconoscono dalla sottolineatura. */
 a {
-  color: var(--brand);
+  color: var(--foreground);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
 }
 
+/* Il focus di casa, un secondo contorno a inchiostro staccato di 2 px; qui da 3 px, come vuole la Bussola. */
 :focus-visible {
-  outline: 3px solid var(--focus);
+  outline: 3px solid var(--ring);
   outline-offset: 2px;
 }
 
-/* La fascia delle stanze riservate: dice dove sei e chi può vederlo. */
+/* La fascia delle stanze riservate: il fondo «informazione», col testo a inchiostro. */
 .stanza {
   display: flex;
   gap: 8px;
@@ -111,10 +270,11 @@ a {
   margin: 12px 0 0;
   padding: 7px 16px;
   font-size: 14px;
-  font-weight: 700;
-  background: #e3e9f2;
-  color: #24426b;
-  border-bottom: 3px solid #2b5d8c;
+  font-weight: 600;
+  background: var(--info);
+  color: var(--foreground);
+  border-top: 2px solid var(--border);
+  border-bottom: 2px solid var(--border);
 }
 
 .stanza .ic {
@@ -123,69 +283,314 @@ a {
   flex: none;
 }
 
+/* La fascia «Versione di prova · Dicci com'è andata»: il fondo «attenzione», col contorno a inchiostro. */
+.prova {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 4px;
+  width: calc(100% - 32px);
+  max-width: 528px;
+  min-height: 44px;
+  margin: 8px auto 0;
+  padding: 0 12px;
+  background: var(--warning);
+  color: var(--foreground);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.prova span {
+  white-space: nowrap;
+}
+
+.prova a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0;
+  color: var(--foreground);
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+@media (max-width: 239px) {
+  .prova span[aria-hidden] {
+    display: none;
+  }
+}
+
+/* La scheda di lettura: carta chiara e contorno a inchiostro, senza ombra (l'ombra dice «si preme»). */
 .card,
 .scheda {
   background: var(--card);
-  border: 1px solid var(--rule);
-  border-radius: 14px;
-  padding: 14px 16px;
-  margin: 0 0 10px;
+  color: var(--card-foreground);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+  margin: 0 0 12px;
 }
 
-.card.mia {
-  border: 2px solid var(--brand);
+/* Il titolo in testa a una scheda è la sua fascia, con sotto la fila di forellini del «tagliare qui». */
+.card > h2:first-child {
+  margin: -12px -16px 12px;
+  padding: 12px 16px;
+  border-bottom: 3px dotted var(--border);
+  border-radius: 4px 4px 0 0;
+  font-family: var(--font-sans);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.3;
 }
 
-.card.mia h2 {
+/* La scheda che è tua ha la fascia color carota. */
+.card.mia > h2:first-child {
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+}
+
+.card.mia h2,
+.card.pagamento h2 {
   margin-top: 0;
 }
 
+.card.mia > h2:first-child,
+.card.pagamento > h2:first-child {
+  margin-top: -12px;
+}
+
+/* Il tasto principale: pieno, più grande degli altri, col contorno e l'ombra netta. Premuto scende sulla sua ombra. */
 .btn {
   display: block;
   width: 100%;
   min-height: 52px;
-  border-radius: 12px;
-  background: var(--brand);
-  color: #fff;
-  font-weight: 700;
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: var(--shadow-netta);
+  font-weight: 600;
   font-size: 18px;
+  line-height: 1.3;
   text-align: center;
   text-decoration: none;
-  padding: 14px 16px;
-  margin: 12px 0 4px;
+  padding: 12px 24px;
+  margin: 12px 0 7px;
+  /* Un nome lungo («candidatura») in Figtree è più largo del carattere di sistema: se la riga è stretta, spezza la
+     parola invece di uscire dalla pagina. */
+  overflow-wrap: anywhere;
+  transition:
+    transform var(--durata-passaggio) var(--curva-arrivo),
+    box-shadow var(--durata-passaggio) var(--curva-arrivo);
 }
 
+@media (hover: hover) {
+  .btn:hover {
+    transform: translate(calc(-1 * var(--distanza-su)), calc(-1 * var(--distanza-su)));
+    box-shadow: var(--shadow-su);
+  }
+}
+
+.btn:active {
+  transform: translate(var(--distanza-premuto), var(--distanza-premuto));
+  box-shadow: 0 0 0 0 var(--ombra);
+  transition-duration: var(--durata-premuto);
+}
+
+/* Il secondo tasto: fondo di carta, più basso del principale. */
 .btn.sec {
-  background: var(--card);
-  color: var(--brand);
-  border: 2px solid var(--brand);
-  padding: 12px 16px;
+  min-height: 44px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 17px;
+  padding: 8px 16px;
 }
 
-/* Il tasto piccolo, accanto a una riga: 44 px di altezza, quanto basta alla parola. */
+/* Il tasto piccolo, accanto a una riga: 44 px, fondo di carta. Il pieno resta a un tasto solo per schermata. */
 .btn.mini {
   display: inline-flex;
   align-items: center;
   width: auto;
   min-height: 44px;
   min-width: 44px;
+  background: var(--background);
+  color: var(--foreground);
   padding: 8px 16px;
-  font-size: 15px;
+  font-size: 16px;
+  margin: 8px 0 3px;
+}
+
+/* «Esci»: solo testo. Niente contorno, ombra né fondo: la parola sottolineata, in un'area da 44 px. Non si preme come
+   un tasto, quindi non sale e non scende; sotto il puntatore o premuta, la sottolineatura si ispessisce. */
+.btn.discreto {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: auto;
+  min-width: 44px;
+  min-height: 44px;
+  margin: 0;
+  padding: 8px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--foreground);
+  font-size: 17px;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  transition: none;
+}
+
+.btn.discreto:hover,
+.btn.discreto:active {
+  transform: none;
+  box-shadow: none;
+  text-decoration-thickness: 4px;
+}
+
+button.btn {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+/* «Un attimo…»: spento è tratteggiato e senza ombra; resta raggiungibile, perché non è `disabled`. */
+button.btn[aria-disabled='true'] {
+  background: var(--muted);
+  color: var(--muted-foreground);
+  border-style: dashed;
+  box-shadow: none;
+  transform: none;
+  cursor: progress;
+}
+
+#entra-lento,
+#entra-senza-rete,
+#nuovo-link-lento,
+#nuovo-link-senza-rete {
   margin: 8px 0 0;
 }
 
-/* Gli stati: parola, forma e colore insieme. */
+#nuovo-link {
+  margin: 24px 0 12px;
+}
+
+#nuovo-link label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+#nuovo-link input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 2px solid var(--input);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+}
+
+#nuovo-link input[aria-invalid='true'] {
+  border-color: var(--destructive);
+}
+
+.errore {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 8px 0 0;
+  color: var(--destructive);
+  font-weight: 600;
+}
+
+.errore::before {
+  content: '';
+}
+
+.tasto-e-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 12px;
+}
+
+/* In fondo alla scheda di un impegno il tasto è figlio diretto di `main` (gli altri stanno dentro un modulo, dopo un
+   campo o una spunta): lì chiude una pagina di blocchi, e sta a 24 px dall'ultimo. */
+main > .tasto-e-link {
+  margin-top: 24px;
+}
+
+.tasto-e-link .btn {
+  flex: 1 1 14rem;
+  width: auto;
+  margin: 0 0 3px;
+}
+
+.tasto-e-link a:not(.btn) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+form[action='/esci'] {
+  margin-top: 32px;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.js .senza-js {
+  display: none;
+}
+
+.da-copiare + .da-copiare {
+  margin-top: 16px;
+}
+
+.da-copiare p {
+  margin: 0;
+}
+
+.da-copiare .btn.mini {
+  margin: 8px 8px 3px 0;
+}
+
+/* Gli stati: parola e forma, a inchiostro. Il colore resta a ciò che chiede di agire (`.bad`, col triangolo). */
 .stato {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-weight: 700;
+  font-weight: 600;
   font-size: 15px;
 }
 
 p.stato {
   display: flex;
   margin: 8px 0 0;
+}
+
+h1 .stato {
+  font-size: inherit;
+  font-weight: inherit;
+  gap: 8px;
+}
+
+h1 .stato .dot {
+  width: 17px;
+  height: 17px;
 }
 
 .dot {
@@ -204,7 +609,8 @@ p.stato {
   background: linear-gradient(90deg, currentColor 50%, transparent 50%);
 }
 
-.tri {
+.tri,
+.errore::before {
   width: 0;
   height: 0;
   border-left: 7px solid transparent;
@@ -214,20 +620,27 @@ p.stato {
 }
 
 .ok {
-  color: var(--ok);
+  color: var(--foreground);
 }
 
 .warn {
-  color: var(--warn);
+  color: var(--foreground);
 }
 
 .bad {
-  color: var(--bad);
+  color: var(--destructive);
   font-weight: 700;
 }
 
+/* Il rosso c'è solo col triangolo. Accanto a un testo («· in ritardo di 3 giorni») il triangolo è in riga, col suo
+   spazio; dentro uno stato (.stato è già una riga con la sua distanza) lo spazio lo dà il gap. */
+.bad:not(.stato) > .tri {
+  display: inline-block;
+  margin-right: 8px;
+}
+
 .riga-stato {
-  margin: 6px 0 0;
+  margin: 4px 0 0;
 }
 
 .passi {
@@ -240,23 +653,23 @@ p.stato {
   flex: 1;
   height: 6px;
   border-radius: 3px;
-  background: var(--rule);
+  background: var(--muted);
 }
 
 .passi i.on {
-  background: var(--brand);
+  background: var(--foreground);
 }
 
 dl.dati {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 2px 10px;
-  margin: 6px 0;
+  gap: 2px 8px;
+  margin: 8px 0;
   font-size: 15px;
 }
 
 dl.dati dt {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 dl.dati dd {
@@ -265,14 +678,115 @@ dl.dati dd {
   min-width: 0;
 }
 
-/* I testi liberi della scheda di un impegno: gli a capo scritti nel Modulo restano, senza HTML. */
 .testo-libero {
   white-space: pre-line;
 }
 
+dl.dati.impilato {
+  grid-template-columns: 1fr;
+  gap: 0;
+  margin: 8px 0 12px;
+}
+
+dl.dati.impilato dt {
+  margin-top: 12px;
+  font-size: 14px;
+}
+
+dl.dati.impilato dt:first-child {
+  margin-top: 0;
+}
+
+dl.dati.impilato dd {
+  overflow-wrap: break-word;
+}
+
+dl.dati.impilato dd.testo-libero {
+  font-weight: 400;
+}
+
+@media (min-width: 36rem) {
+  dl.dati.impilato {
+    grid-template-columns: minmax(9rem, 35%) 1fr;
+    gap: 8px 12px;
+  }
+
+  dl.dati.impilato dt,
+  dl.dati.impilato dt:first-child {
+    margin-top: 0;
+    font-size: 15px;
+  }
+}
+
+dl.dati.fisso {
+  grid-template-columns: 5.5rem 1fr;
+}
+
+/* Col testo grande (sotto i 240 px: lo zoom al 200% su un telefono) il nome sta sopra il valore, come in dl.dati.impilato
+   e nella segreteria: accanto al nome, il valore restava largo pochi pixel, una lettera per riga (il designer di TSe,
+   sulla scheda dei Cantieri; col sì del titolare alla revisione). */
+@media (max-width: 239px) {
+  dl.dati,
+  dl.dati.fisso {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  dl.dati dd {
+    overflow-wrap: break-word;
+  }
+
+  dl.dati dd + dt {
+    margin-top: 8px;
+  }
+}
+
+.card .descrizione {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+/* L'ultima novità sulla scheda di un cantiere (TSe), intera: a 15 px come i dati che seguono, con l'etichetta in
+   grassetto come «Serve aiuto:» nella Riservata. */
+.card .novita {
+  margin: 8px 0 0;
+  font-size: 15px;
+}
+
+.spunta {
+  display: flex;
+  align-items: flex-start;
+  margin: 16px 0 4px;
+  min-height: 44px;
+}
+
+/* La casella (24 px, alta 8 px dal bordo) e la prima riga del testo (17 px, riempimento da 8 px) hanno lo stesso
+   centro, a 20 px dall'alto, anche quando il testo va a capo. */
+.spunta input {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin: 8px 0 0;
+  /* A inchiostro: col pisello la casella spuntata sulla scheda sta a 1,48:1, sotto il 3:1 dei controlli. */
+  accent-color: var(--foreground);
+}
+
+.spunta label {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 0 8px 12px;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+/* Il filo da 1 px, più tenue del contorno, divide le righe, dentro una scheda e negli elenchi senza scatola. */
 .riga {
-  padding: 10px 0;
-  border-bottom: 1px solid var(--rule);
+  padding: 8px 0;
+  border-bottom: 1px solid var(--filo);
   font-size: 15px;
 }
 
@@ -285,86 +799,300 @@ dl.dati dd {
   padding-bottom: 0;
 }
 
-.riga h3 {
+/* Le righe delle scadenze hanno il titolo un livello sotto, h4, perché stanno sotto un titoletto (TSe): stesso aspetto. */
+.riga h3,
+.riga h4 {
   font-size: 16px;
 }
 
-/* La quota di O4, sotto il titolo dei cantieri: la frase e, sotto, se l'obiettivo è raggiunto. */
+/* Una riga di stato ha 8 px sopra e niente sotto (p.stato): ciò che la segue nella riga, come «Segue: il segretario»
+   sotto «Passata da 2 giorni», le stava attaccato. 8, come fra le altre parti della riga (TSe). */
+.riga p.stato + p {
+  margin-top: 8px;
+}
+
+/* Un paragrafo subito dopo una riga, come «Nessuna scadenza nei prossimi 30 giorni.» dopo le passate: senza, il testo
+   stava sul filo (TSe). I titoletti (.gruppo) e i totali hanno il loro spazio. */
+.riga + p {
+  margin-top: 8px;
+}
+
 .quota {
   margin-bottom: 0;
 }
 
 .etichetta {
-  font-weight: 700;
+  font-weight: 600;
 }
 
-/* Tre in fila a 320 px; con lo zoom al 200% uno sotto l'altro, senza scorrere di lato. */
 .numeri {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 5rem), 1fr));
   gap: 8px;
 }
 
+/* I quattro numeri dei soci stanno dentro un gruppo (details.sezione); i tre in cima alla Riservata no, e restano tre in
+   fila. Sotto i 30 rem (480 px) i quattro vanno due per riga, e non tre più uno: la colonna è `minmax(0, 1fr)`, che non
+   si allarga con la parola più lunga. Sotto i 240 px (lo zoom al 200%) torna una colonna sola, come prima. */
+@media (max-width: 479px) {
+  details.sezione .numeri {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 239px) {
+  details.sezione .numeri {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .numeri .card {
   text-align: center;
   margin: 0;
-  padding: 12px 6px;
+  padding: 12px 4px;
   font-size: 14px;
   line-height: 1.4;
 }
 
+/* I numeri grandi nel carattere a macchina, con le cifre tutte larghe uguali. */
 .numeri b {
   display: block;
+  font-family: var(--font-mono);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
   font-size: 30px;
   line-height: 1.1;
 }
 
-/* Le scadenze senza nessuno: il bordo è un di più, il numero e le parole dicono già tutto. */
+/* Il riquadro che chiede di agire: contorno, numero e parole in rosso, col triangolo sopra il numero. Il rosso non è
+   mai solo: c'è il triangolo e c'è il grassetto. */
 .numeri .card.allerta {
-  border: 2px solid var(--bad);
+  border-color: var(--destructive);
+  color: var(--destructive);
+  font-weight: 700;
+}
+
+.numeri .card.allerta .tri {
+  display: block;
+  margin: 0 auto 4px;
 }
 
 .totale {
-  margin: 10px 0 4px;
-  padding-top: 10px;
-  border-top: 1px solid var(--rule);
+  margin: 8px 0 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--filo);
   font-size: 15px;
 }
 
-/* Le due parti delle scadenze, quando qualcosa è già passato: «In ritardo» e «Nei prossimi 30 giorni». */
+/* «In ritardo», «Nei prossimi 30 giorni»: un'etichetta scritta a macchina, maiuscola e spaziata. Nelle scadenze è un
+   titolo (h3, TSe): l'interlinea resta quella del testo, e non quella dei titoli, così l'aspetto è quello di prima. */
 .gruppo {
   margin: 0;
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: inherit;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--foreground);
 }
 
 .riga + .gruppo {
-  margin-top: 14px;
+  margin-top: 16px;
 }
 
-/* Dopo una riga il filetto c'è già: niente doppia linea sopra il totale, né fra i due totali di gennaio. */
+/* Gli elenchi senza scatola: le righe stanno sotto il titolo della sezione (che ha il suo filo da 2 px sopra), con il
+   filo da 1 px fra l'una e l'altra. Il contorno resta alle schede di una cosa sola. */
+.righe {
+  margin: 0 0 12px;
+  padding: 0;
+}
+
+/* Un elenco subito dopo un tasto («Proponi un impegno» in cima a «Impegni»): il tasto ha 7 px sotto e l'elenco niente
+   sopra, e il titolo della prima riga, che si tocca, stava a 7 px dal tasto. 16 lo stacca. */
+.btn + .righe {
+  margin-top: 16px;
+}
+
+/* Lo stesso dopo la riga di stato di un gruppo («Obiettivo: almeno l'80%» sopra i cantieri fermi), che non ha margine
+   sotto: il primo cantiere le stava attaccato, a 0 px, e sembrava parte dell'obiettivo. 16, come sotto un tasto (TSe). */
+details.sezione > p.stato + .righe {
+  margin-top: 16px;
+}
+
+/* E prima di un paragrafo («La scheda di un impegno da scrivere si completa col Modulo.» sotto l'obiettivo degli
+   impegni), che le stava attaccato: 8, come dopo una riga di stato dentro una riga (TSe, col sì del titolare alla
+   revisione). */
+details.sezione > p.stato + p {
+  margin-top: 8px;
+}
+
+ul.elenco.righe > li {
+  margin: 0;
+}
+
+ul.elenco.righe > li + li {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--filo);
+}
+
 .riga + .totale,
 .totale + .totale {
   border-top: 0;
   padding-top: 0;
 }
 
-/* Le delibere più vecchie: il «summary» è un tasto, alto 44 px, col focus degli altri. */
+/* Il gruppo che si apre: niente scatola, un filo da 2 px sopra la testata. La freccia è quella dei gruppi della
+   Riservata (details.sezione, qui sotto): niente triangolo del browser, che somiglia a quello degli avvisi, e lo spazio
+   a sinistra per l'angolo, nella stessa colonna delle frecce dei gruppi. */
 details.altre > summary {
+  position: relative;
+  display: block;
   min-height: 44px;
-  padding: 10px 0;
+  padding: 12px 0 12px 32px;
+  border-top: 2px solid var(--border);
+  list-style: none;
   font-size: 15px;
-  font-weight: 700;
-  color: var(--brand);
+  font-weight: 600;
+  color: var(--foreground);
   cursor: pointer;
 }
 
 details.altre[open] > summary {
-  border-bottom: 1px solid var(--rule);
+  border-bottom: 1px solid var(--filo);
 }
 
-/* La barra in basso: icona e parola, la voce attiva con la barretta e il grassetto, non solo col colore. */
+details.altre > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* L'angolo sta sulla prima riga (il testo è da 15 px, con 12 px sopra: il centro cade a 23 px dal bordo di dentro,
+   e l'angolo da 9 px comincia 4,5 px sopra). Gira come quello dei gruppi, in 150 ms. */
+details.altre > summary::before {
+  content: '';
+  position: absolute;
+  left: 8px;
+  top: 18px;
+  width: 9px;
+  height: 9px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--durata-passaggio) var(--curva-arrivo);
+}
+
+details.altre[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+/* Il gruppo che si apre della Riservata (pezzo 17 di casa): niente scatola, un filo da 2 px sopra la testata e sotto
+   l'ultimo. La testata ha la freccia, il nome (Young Serif), il numero (DM Mono) e, sotto, in rosso col triangolo,
+   quante righe chiedono di agire. Dentro la testata solo testo, un titolo e degli span: è tutto ciò che `summary`
+   può contenere. */
+details.sezione {
+  padding: 4px 0;
+  border-top: 2px solid var(--border);
+}
+
+details.sezione:last-of-type {
+  border-bottom: 2px solid var(--border);
+}
+
+details.sezione[open] {
+  padding-bottom: 16px;
+}
+
+/* Fra due testate vicine (4 + filo da 2 + 4) e fra la testata e il primo link del gruppo aperto ci sono almeno 8 px,
+   anche mentre il contenuto scende di 4 (12 meno 4): le aree da toccare non si sfiorano. */
+details.sezione[open] > summary {
+  margin-bottom: 12px;
+}
+
+details.sezione > summary {
+  position: relative;
+  display: block;
+  min-height: 44px;
+  padding: 12px 0 12px 32px;
+  cursor: pointer;
+  list-style: none;
+}
+
+details.sezione > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* La freccia è un angolo (due bordi) ruotato: a destra chiuso, in giù aperto. Gira in 150 ms e si ferma. */
+details.sezione > summary::before {
+  content: '';
+  position: absolute;
+  left: 8px;
+  top: 20px;
+  width: 9px;
+  height: 9px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--durata-passaggio) var(--curva-arrivo);
+}
+
+details.sezione[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+/* Il titolo senza i margini di un h2: la testata ha già i suoi riempimenti. */
+details.sezione > summary .testa {
+  margin: 0;
+  font-size: 20px;
+}
+
+/* «· 6» va a capo insieme, e non lascia il punto solo in fondo alla riga del titolo. Il numero è nel carattere del
+   testo, con lo zero tondo e le cifre larghe uguali, come erano: quello di DM Mono ha il taglio, e a chi non lo conosce
+   «· 0» poteva sembrare un altro segno (TSe, scelta del titolare del 2/12). DM Mono resta alle etichette in maiuscolo e
+   ai numeri grandi delle carte. */
+details.sezione > summary .conto {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+details.sezione > summary .stato {
+  display: flex;
+  margin: 4px 0 0;
+}
+
+@media (hover: hover) {
+  details.sezione > summary:hover {
+    background: var(--card);
+  }
+}
+
+/* Il fuoco rientra: la testata sta fra due fili e ai lati della colonna, e fuori dal bordo finirebbe tagliato. */
+details.sezione > summary:focus-visible {
+  outline-offset: -3px;
+}
+
+/* Il contenuto, aprendo, scende di 4 px e si ferma. L'altezza non si anima: il gruppo si apre di colpo. Scende con
+   `top` e non con `transform`: le misure restano esatte mentre scende (con la trasformazione un'area da 44 px
+   risultava di 43,9999), e lo spostamento non crea un livello a parte per tutto il gruppo. */
+details.sezione[open] > :not(summary) {
+  position: relative;
+  animation: apre var(--durata-passaggio) var(--curva-arrivo);
+}
+
+@keyframes apre {
+  from {
+    top: calc(-1 * var(--distanza-apre));
+  }
+
+  to {
+    top: 0;
+  }
+}
+
+/* La barra in basso: nello stile di casa non ha una scheda. Qui ne segue la grammatica: carta chiara, contorno a
+   inchiostro sopra, e la voce scelta con la barra d'inchiostro delle linguette, il peso e il colore pieno. */
 nav.barra {
   position: fixed;
   left: 0;
@@ -376,7 +1104,7 @@ nav.barra {
   height: calc(var(--bar) + env(safe-area-inset-bottom));
   padding-bottom: env(safe-area-inset-bottom);
   background: var(--card);
-  border-top: 1px solid var(--rule);
+  border-top: 2px solid var(--border);
 }
 
 nav.barra a {
@@ -387,13 +1115,13 @@ nav.barra a {
   justify-content: center;
   gap: 3px;
   font-size: 13px;
-  color: var(--muted);
+  color: var(--muted-foreground);
   text-decoration: none;
 }
 
 nav.barra a.on {
-  color: var(--brand);
-  font-weight: 800;
+  color: var(--foreground);
+  font-weight: 700;
 }
 
 nav.barra a.on::before {
@@ -403,8 +1131,7 @@ nav.barra a.on::before {
   left: 18%;
   right: 18%;
   height: 4px;
-  background: var(--brand);
-  border-radius: 0 0 4px 4px;
+  background: var(--foreground);
 }
 
 nav.barra a:focus-visible {
@@ -416,7 +1143,6 @@ nav.barra .ic {
   height: 24px;
 }
 
-/* Per chi legge con il lettore di schermo: il testo c'è, ma non si vede. */
 .vh {
   position: absolute;
   width: 1px;
@@ -426,7 +1152,6 @@ nav.barra .ic {
   white-space: nowrap;
 }
 
-/* L'informativa: liste ariose e la riga della bozza in cima. */
 main ul {
   margin: 0 0 12px;
   padding-left: 22px;
@@ -437,52 +1162,84 @@ main li {
 }
 
 .bozza {
-  margin: 12px 0 14px;
-  padding: 10px 14px;
-  background: var(--warn-tint);
-  color: var(--warn);
-  border-left: 4px solid var(--warn);
-  border-radius: 6px;
-  font-weight: 700;
+  margin: 12px 0 16px;
+  padding: 12px 16px;
+  background: var(--warning);
+  color: var(--foreground);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  font-weight: 600;
 }
 
-/* La riga che introduce il secondo tasto: 8 px sopra non bastano a staccarla dal primo. */
 .dopo-tasto {
   margin-top: 20px;
 }
 
-/* I salti dell'informativa e della Riservata: link sottolineati, almeno 44 × 44 px anche se corti come «Soci», a capo
-   quando non ci stanno. */
-nav.salti {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  margin: 6px 0 4px;
+/* L'indice dei salti (pezzo 21 di casa), in cima alla Privacy: l'etichetta col numero, poi l'elenco numerato su due
+   colonne, ogni voce alta almeno 44 px. «Torna all'indice» chiude ogni parte. */
+nav.salti.indice {
+  margin: 24px 0 8px;
+}
+
+/* Due colonne al più, e ognuna larga 7 rem almeno: a 360 e a 320 px sono due, e col testo al 200% (128 px di testo,
+   o la pagina ingrandita col CSS) diventa una sola, invece di tagliare «memoria» o far scorrere la pagina. */
+nav.salti.indice ol {
+  columns: 2 7rem;
+  column-gap: 16px;
+  margin: 4px 0 0;
+  padding-left: 24px;
+}
+
+nav.salti.indice li {
+  break-inside: avoid;
+  margin: 0;
 }
 
 nav.salti a {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  justify-content: center;
   min-width: 44px;
   min-height: 44px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
-/* Dopo un salto il titolo non resta attaccato al bordo dello schermo. */
-h2[id] {
+a.torna {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 4px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* La freccia è un elemento flex a sé (a.torna è flex, e lo spazio in fondo allo span sparirebbe): lo dà il margine. */
+a.torna > span {
+  margin-right: 4px;
+}
+
+/* Si salta a un titolo, a un gruppo o all'indice: sopra resta un po' d'aria, e il filo da 2 px si vede. */
+h2[id],
+details[id],
+nav[id] {
   scroll-margin-top: 16px;
 }
 
-/* Da T7. Una voce che si tocca: un link a tutta riga, alto almeno 44 px, sottolineato come i link. Senza indirizzo è
-   uno span, con lo stesso posto. */
 .voce {
   display: flex;
   flex-direction: column;
   justify-content: center;
   min-height: 44px;
-  padding: 6px 0;
+  padding: 4px 0;
   font-weight: 700;
+}
+
+/* Il titolo di una riga che si apre (una delibera, un impegno: TSb) resta il link, in grassetto e da toccare, ma con la
+   riga sotto sottile, staccata e attenuata: coi titoli veri, lunghi fino a quattro righe, il gruppo delle delibere era
+   un muro di sottolineato (TSe, scelta del titolare del 2/12). L'attenuato ha col fondo più di 3:1. */
+h3 > a.voce {
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  text-decoration-color: var(--muted-foreground);
 }
 
 .card > a.voce + a.voce,
@@ -490,35 +1247,75 @@ h2[id] {
   margin-top: 8px;
 }
 
-/* Le quattro domande della Home: ogni domanda è una voce, con sotto dove sta la risposta. */
+/* Due link di fila negli elenchi senza scatola («I tuoi link»): 16 px fra le due aree da toccare, e il filo da 1 px a
+   metà, disegnato fuori dall'area del secondo (un ::before non ne cambia la misura). */
+.righe > a.voce + a.voce {
+  position: relative;
+  margin-top: 16px;
+}
+
+.righe > a.voce + a.voce::before {
+  content: '';
+  position: absolute;
+  top: -9px;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--filo);
+}
+
 ul.domande,
 ul.elenco,
 ol.passo-passo {
   list-style: none;
-  margin: 0 0 10px;
+  margin: 0 0 12px;
   padding: 0;
 }
 
 ul.domande li {
-  margin: 0 0 8px;
+  margin: 0 0 12px;
 }
 
+/* Le quattro domande sono schede che si aprono: contorno, ombra netta e la freccia a destra; si premono. */
 a.voce.domanda {
+  position: relative;
   background: var(--card);
-  border: 1px solid var(--rule);
-  border-radius: 14px;
-  padding: 10px 16px;
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-netta);
+  padding: 12px 44px 12px 16px;
   text-decoration: none;
   font-size: 18px;
+  font-weight: 600;
+  transition:
+    transform var(--durata-passaggio) var(--curva-arrivo),
+    box-shadow var(--durata-passaggio) var(--curva-arrivo);
+}
+
+/* La freccia è un angolo ruotato di 45 gradi: una forma ferma, non un movimento. */
+a.voce.domanda::after {
+  content: '';
+  position: absolute;
+  right: 20px;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  border-top: 2px solid currentColor;
+  border-right: 2px solid currentColor;
+  transform: translateY(-50%) rotate(45deg);
+}
+
+a.voce.domanda:active {
+  transform: translate(var(--distanza-premuto), var(--distanza-premuto));
+  box-shadow: 0 0 0 0 var(--ombra);
+  transition-duration: var(--durata-premuto);
 }
 
 a.voce.domanda .small {
   font-weight: 400;
 }
 
-/* La data dell'incontro, prima del tasto «Entra su Meet». */
 .quando {
-  font-weight: 700;
+  font-weight: 600;
   font-size: 18px;
   margin: 0 0 4px;
 }
@@ -528,7 +1325,12 @@ a.voce.domanda .small {
 }
 
 ul.elenco > li {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
+}
+
+/* Il margine interno della scheda: senza, il testo e i fili fra le righe toccano il contorno da 2 px. */
+ul.elenco.card {
+  padding: 12px 16px;
 }
 
 ul.elenco.card > li {
@@ -538,49 +1340,68 @@ ul.elenco.card > li {
 ul.elenco.card > li + li {
   margin-top: 8px;
   padding-top: 8px;
-  border-top: 1px solid var(--rule);
+  border-top: 1px solid var(--filo);
+}
+
+ul.elenco.ruoli {
+  font-weight: 600;
 }
 
 ol.passo-passo > li h2 {
   margin-top: 0;
 }
 
-/* I filtri dei cantieri: link a capo quando non ci stanno, quello scelto col bordo pieno e il grassetto. */
+/* I filtri dei cantieri come le linguette di casa: tasti col contorno e l'ombra; quello scelto non ha l'ombra, ha la
+   carta chiara e la barra d'inchiostro sotto. */
 nav.filtri {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin: 14px 0;
+  gap: 12px 8px;
+  margin: 16px 0;
 }
 
 nav.filtri a {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
-  padding: 8px 14px;
-  border: 1px solid var(--line-ui);
-  border-radius: 22px;
-  background: var(--card);
-  color: var(--brand);
+  padding: 8px 12px;
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--background);
+  box-shadow: var(--shadow-netta);
+  color: var(--foreground);
   text-decoration: none;
   font-size: 15px;
+  font-weight: 600;
 }
 
 nav.filtri a[aria-current='page'] {
-  border: 2px solid var(--brand);
-  background: var(--brand-tint);
-  font-weight: 800;
+  background: var(--card);
+  box-shadow: inset 0 -4px 0 0 var(--foreground);
+  font-weight: 700;
 }
 
-/* La ricerca: l'etichetta sopra, il campo e il tasto sulla stessa riga finché ci stanno. */
+/* Davanti al filtro scelto una spunta disegnata col CSS (due bordi e una rotazione fissa): senza testo, che il lettore
+   di schermo leggerebbe, e `aria-current` lo dice già. */
+nav.filtri a[aria-current='page']::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 11px;
+  margin: 0 8px 0 2px;
+  border-right: 3px solid var(--foreground);
+  border-bottom: 3px solid var(--foreground);
+  transform: translateY(-2px) rotate(45deg);
+}
+
 form.cerca {
-  margin: 26px 0 10px;
+  margin: 24px 0 12px;
 }
 
 form.cerca label {
   display: block;
-  font-weight: 700;
-  margin-bottom: 6px;
+  font-weight: 600;
+  margin-bottom: 8px;
 }
 
 .cerca-riga {
@@ -595,20 +1416,161 @@ form.cerca label {
   min-width: 0;
   min-height: 44px;
   padding: 8px 12px;
-  border: 2px solid var(--line-ui);
-  border-radius: 10px;
+  border: 2px solid var(--input);
+  border-radius: var(--radius);
   background: var(--card);
-  color: var(--ink);
+  color: var(--foreground);
   font: inherit;
 }
 
+/* Nella Home «Cerca» non è l'azione principale: di carta, come ogni tasto piccolo. Nella pagina Cerca
+   (`form.cerca.sola`) è l'unica azione: pieno come il tasto principale (pisello, contorno, ombra, e scende premuto). */
 .cerca-riga .btn.mini {
-  margin: 0;
-  border: 0;
+  margin: 0 3px 3px 0;
   font-family: inherit;
   cursor: pointer;
 }
 
+form.cerca.sola .cerca-riga .btn.mini {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
 ul.referenti {
   margin-bottom: 8px;
+}
+
+.a-che-punto label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.a-che-punto textarea {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 2px solid var(--input);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  resize: vertical;
+}
+
+.a-che-punto textarea[aria-invalid='true'] {
+  border-color: var(--destructive);
+}
+
+/* Il momento a tutta pagina (pezzo 22 di casa), qui solo «Questa pagina non c'è»: senza scatola, al centro; fa
+   ordine lo spazio (48 px sopra, dove nello stile di casa c'è il disegno, che qui non c'è), poi il titolo, una frase e
+   il tasto pieno. */
+.momento {
+  padding: 48px 0 16px;
+  text-align: center;
+}
+
+.momento h1 {
+  margin: 0 0 8px;
+  text-wrap: balance;
+}
+
+.momento .sub {
+  max-width: 24rem;
+  margin: 0 auto 24px;
+}
+
+.momento .btn {
+  max-width: 20rem;
+  margin: 0 auto 8px;
+}
+
+/* A 320 px con lo zoom al 200% la pagina è larga 160 px: il titolo e i tasti si fanno un po' più piccoli e con meno
+   aria ai lati, e le sei voci della barra in basso vanno su due file da tre (--bar è l'altezza che il resto della
+   pagina lascia loro). */
+@media (max-width: 239px) {
+  :root {
+    /* Due file da 48 px, più il filo da 2 px sopra: 98 px, e non più i 132 di prima, che a 160 px di larghezza
+       prendevano il 40% del primo schermo. */
+    --bar: 98px;
+  }
+
+  h1 {
+    font-size: 24px;
+  }
+
+  /* Il marchio intero è largo 134 px con i caratteri veri (Young Serif 20 px e DM Mono 13 px), e la testata ne ha 128:
+     «Bussola» a 17 px e le lettere di «RAMI» più strette (0,04 em) lo portano a 120. */
+  .marchio {
+    font-size: 17px;
+  }
+
+  .marchio .small {
+    letter-spacing: 0.04em;
+  }
+
+  .btn {
+    padding-left: 8px;
+    padding-right: 8px;
+    font-size: 16px;
+  }
+
+  /* Le colonne seguono la parola più lunga di ognuna («Riservata», «Cantieri»): a 160 px tre colonne uguali sono
+     da 53 px, e «Riservata» in grassetto non ci sta. Le etichette restano da 13 px, e ogni voce è alta 48 px. */
+  nav.barra {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(3, auto);
+    grid-auto-rows: 1fr;
+  }
+
+  nav.barra a {
+    min-width: 0;
+    gap: 1px;
+    padding: 0 2px;
+    line-height: 1.1;
+  }
+
+  nav.barra .ic {
+    width: 20px;
+    height: 20px;
+  }
+
+  /* La voce scelta si sottolinea (3 px, scostata di 3 px) al posto della barretta in alto: nella seconda fila la
+     barretta stava subito sotto la voce di sopra, e sembrava di quella. */
+  nav.barra a.on::before {
+    display: none;
+  }
+
+  nav.barra a.on {
+    text-decoration: underline;
+    text-decoration-thickness: 3px;
+    text-underline-offset: 3px;
+  }
+}
+
+/* «Riduci movimento»: in fondo al foglio, perché vinca su ogni regola sopra. Niente si sposta e niente ha passaggi;
+   la rotazione fissa della freccia delle domande non è movimento e resta. I gruppi che si aprono si aprono di colpo:
+   la freccia è già girata e il contenuto non scende. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --distanza-su: 0px;
+    --distanza-premuto: 0px;
+    --distanza-apre: 0px;
+    --durata-premuto: 0s;
+    --durata-passaggio: 0s;
+  }
+
+  .btn,
+  .btn:active,
+  a.voce.domanda,
+  a.voce.domanda:active,
+  details.sezione > summary::before,
+  details.altre > summary::before {
+    transition: none;
+  }
+
+  details.sezione[open] > :not(summary) {
+    animation: none;
+  }
 }

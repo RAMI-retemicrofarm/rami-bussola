@@ -167,6 +167,13 @@ export function memberCounts(statuses: Iterable<MemberStatus>): MemberCounts {
   return counts
 }
 
+/**
+ * La causale del bonifico della quota: con l'anno e il numero socio la segreteria abbina il pagamento da sola. La
+ * scrivono il sito (/io, /entra) e le mail del motore («Scrivi ai soci», T5), sempre uguale.
+ */
+export const duesReason = (year: number | string, memberNumber: string): string =>
+  `tesseramento socio ${year} n. ${memberNumber}`
+
 /** «Tutti» tiene anche i receduti; «In regola» non tiene chi è già in regola per l'anno dopo. */
 export function matchesFilter(status: MemberStatus, filter: MemberFilter): boolean {
   return filter === 'all' || status === filter

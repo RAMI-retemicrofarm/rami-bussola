@@ -30,6 +30,13 @@ export const lateLabel = (count: number) => `In ritardo di ${days(count)}`
 export const overdueLabel = (count: number) => `passata da ${days(count)}`
 export const pastLabel = (count: number) => `Passata da ${days(count)}`
 
+/**
+ * Come si nomina un gruppo: «GdL Orti e Suoli». Nel Foglio c'è chi scrive il nome già col «GdL» davanti («GdL di
+ * prova», il 18/11/2026): si toglie, perché non esca «GdL GdL». Un id usato al posto del nome («GDL-orti») non ha lo
+ * spazio dopo, e resta com'è.
+ */
+export const groupLabel = (name: string) => `GdL ${name.trim().replace(/^gdl(\s+|$)/i, '')}`.trim()
+
 const dayFormat = new Intl.DateTimeFormat('it-IT', { day: 'numeric', month: 'long', timeZone: 'UTC' })
 
 /** «30 novembre», con l'anno solo se non è quello di oggi. */
@@ -152,6 +159,8 @@ export function MeetingCard(props: {
   meeting: { startsAt: LocalDateTime; meetUrl: string }
   groupName?: string
   internal?: boolean
+  /** Il tasto di secondo piano (`btn sec`): dove la pagina ha già il suo tasto pieno, come il gruppo con «Voglio partecipare». */
+  secondary?: boolean
   today: CalendarDate
 }) {
   const when = formatMeeting(props.meeting.startsAt, props.today)
@@ -160,7 +169,7 @@ export function MeetingCard(props: {
       <p class="quando">{when}</p>
       {props.groupName && <p class="small">{props.groupName}</p>}
       {props.internal && <p class="small">Solo per chi partecipa al gruppo: i soci non lo vedono.</p>}
-      <a class="btn" href={props.meeting.meetUrl}>
+      <a class={props.secondary ? 'btn sec' : 'btn'} href={props.meeting.meetUrl}>
         Entra su Meet
         <span class="vh">
           : {props.groupName ? `${props.groupName}, ` : ''}
@@ -170,3 +179,6 @@ export function MeetingCard(props: {
     </>
   )
 }
+
+/** Il link all'informativa, accanto a ogni tasto che raccoglie un dato (cartamodello, «Le pagine»). */
+export const PrivacyLink = () => <a href="/privacy">Come usiamo i tuoi dati</a>

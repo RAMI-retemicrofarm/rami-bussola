@@ -2,6 +2,7 @@
 // come si leggono le risposte e il link precompilato. La preparazione li crea da qui (google.ts), così domande, aiuti
 // e messaggio finale stanno nel codice. I Moduli non hanno campi nascosti: il codice del gruppo sta in un campo
 // visibile, «non cambiarlo».
+import { contactIn } from './personal-data.ts'
 
 export type UpdateField = 'group' | 'project' | 'code' | 'who' | 'stage' | 'news' | 'nextStep' | 'dueOn' | 'help'
 
@@ -16,6 +17,11 @@ export type Question<F extends string = UpdateField> = {
   kind: 'text' | 'paragraph' | 'choice' | 'list' | 'date' | 'time' | 'email'
   required: boolean
   choices?: readonly string[]
+  /**
+   * Solo per `text`: Google lascia inviare solo un testo che contiene `contains` (un'espressione regolare), se no
+   * mostra `message`. Dal rammendo del 6/12/2026, per il link di Meet.
+   */
+  check?: { contains: string; message: string }
 }
 
 /** Le domande che il link precompilato scrive: gruppo, cantiere, codice del gruppo. */
@@ -30,16 +36,41 @@ export type FormSpec<F extends string, P extends Prefilled = Prefilled> = {
   prefilled: readonly P[]
 }
 
-export const BUSSOLA_URL = 'https://rami-bussola.pages.dev'
+/**
+ * Dove riporta «Torna alla Bussola», nel messaggio finale dei Moduli. Fino alla consegna è l'anteprima: l'indirizzo
+ * definitivo, `https://rami-bussola.pages.dev`, è vuoto finché il sito non si pubblica (scelta del titolare del
+ * 16/11/2026). Alla consegna qui torna il definitivo, e `setupBussola`, rilanciata, riscrive il messaggio nei Moduli.
+ */
+export const BUSSOLA_URL = 'https://anteprima.rami-bussola.pages.dev'
 
-/** L'informativa, aperta a tutti sul dominio dei soci: ogni Modulo che raccoglie dati la collega. */
+/**
+ * L'indirizzo dei soci, dove portano i link personali (T9). Per ora è quello di prova dei soci; alla consegna diventa
+ * `https://bussola.retemicrofarm.it`.
+ */
+export const MEMBERS_URL = 'https://bussola-soci.pages.dev'
+
+/** L'informativa, aperta a tutti sul dominio dei soci: la collegano le mail ai soci (receipt.ts). */
 export const PRIVACY_URL = 'https://bussola.retemicrofarm.it/privacy'
+
+/**
+ * L'informativa per chi compila un Modulo: lo apre dai tasti della Bussola, quindi è già dentro e la legge lì. Fino
+ * alla consegna è quella dell'anteprima, come «Torna alla Bussola», perché il dominio dei soci non risponde ancora
+ * (TB). Alla consegna si rivede insieme a BUSSOLA_URL, e `setupBussola`, rilanciata, riscrive la descrizione nei Moduli.
+ */
+export const FORM_PRIVACY_URL = `${BUSSOLA_URL}/privacy`
+
+/**
+ * In testa a ogni Modulo (TB). Una mail o un numero di telefono in un testo libero non vanno su Cloudflare: la
+ * risposta che ne ha non si applica, e resta «da controllare» (personal-data.ts).
+ */
+export const NO_CONTACTS = 'Non scrivere mail né numeri di telefono'
 
 export const UPDATE_FORM = {
   title: 'Aggiorna il cantiere',
   description:
     'Gruppo, cantiere e codice del gruppo sono già scritti. Ci vuole un minuto.\n\n' +
-    `Come usiamo i dati: ${PRIVACY_URL}`,
+    `${NO_CONTACTS}: con una mail o un numero dentro, l’aggiornamento non arriva sulla Bussola.\n\n` +
+    `Come usiamo i dati: ${FORM_PRIVACY_URL}`,
   confirmation:
     'Grazie! Il tuo aggiornamento è arrivato. Sulla Bussola lo vedrai entro 10 minuti.\n\n' +
     `Torna alla Bussola: ${BUSSOLA_URL}/cantieri`,
@@ -96,15 +127,32 @@ export const UPDATE_FORM = {
 
 export type MeetingField = 'group' | 'code' | 'day' | 'time' | 'meet' | 'visible'
 
+/**
+ * Il controllo di Google sulla domanda del link (rammendo del 6/12/2026): il Modulo lascia inviare solo un testo che
+ * contiene un link di Meet, di ogni forma che `isMeetUrl` (condiviso/src/site.ts) accetta: col codice di tre lettere,
+ * quattro e tre (abc-defg-hij), con un nome scelto, con le maiuscole. Così il Modulo non ferma niente che il motore
+ * accetti. Dentro un testo più lungo il motore è più stretto (meetings.ts): tiene solo il link col codice, e un testo
+ * che il Modulo lascia passare può restare «da controllare», mai il contrario. Scritta per il controllo di Google, che
+ * la cerca dentro il testo, e per JavaScript, che qui la leggono allo stesso modo: lettere, il punto con la barra
+ * davanti, gli insiemi fra quadre.
+ */
+export const MEET_LINK_PATTERN = 'https://meet\\.google\\.com/[A-Za-z0-9_-]+'
+
+/** Ciò che Google mostra sotto la domanda del link, se il testo non contiene un link di Meet (testo del 6/12/2026). */
+export const MEET_LINK_MESSAGE = 'Qui serve il link di Meet, che comincia con https://meet.google.com/'
+
 /** Il Modulo «Prossimo incontro» (T7): dal tasto «Aggiungi un incontro», con gruppo e codice del gruppo già scritti. */
 export const MEETING_FORM = {
   title: 'Prossimo incontro',
   description:
     'Gruppo e codice del gruppo sono già scritti. Scrivi giorno, ora e link di Meet.\n\n' +
-    `Come usiamo i dati: ${PRIVACY_URL}`,
+    `${NO_CONTACTS}.\n\n` +
+    `Come usiamo i dati: ${FORM_PRIVACY_URL}`,
+  // Rammendo del 6/12/2026: il Modulo non sa se l'incontro uscirà, perché il motore lo controlla dopo; quindi non dice
+  // «è arrivato», e dice cosa fare se non compare. Le parole le ha scelte il titolare il 6/12.
   confirmation:
-    'Grazie! L’incontro è arrivato. Sulla Bussola lo vedrai entro 10 minuti.\n\n' +
-    `Torna alla Bussola: ${BUSSOLA_URL}`,
+    'Grazie! Sulla Bussola l’incontro compare entro 10 minuti. Se dopo 10 minuti non lo vedi, scrivi a chi cura la ' +
+    `Bussola.\n\nTorna alla Bussola: ${BUSSOLA_URL}`,
   questions: [
     { field: 'group', title: 'Gruppo', help: 'Già scritto: non cambiarlo.', kind: 'text', required: true },
     {
@@ -119,9 +167,12 @@ export const MEETING_FORM = {
     {
       field: 'meet',
       title: 'Il link di Meet',
-      help: 'Comincia con https://meet.google.com/',
+      help:
+        'Incolla il link della videochiamata, che comincia con https://meet.google.com/. Va bene anche tutto ' +
+        'l’invito che Meet fa copiare: la Bussola tiene solo il link.',
       kind: 'text',
       required: true,
+      check: { contains: MEET_LINK_PATTERN, message: MEET_LINK_MESSAGE },
     },
     {
       field: 'visible',
@@ -171,7 +222,9 @@ export const COMMITMENT_FORM = {
   description:
     'Scegli l’impegno da scrivere fra quelli preparati dalla segreteria e completa la scheda: sette blocchi, con un ' +
     'aiuto sotto ogni domanda. Poi la scheda va al Coordinamento e al Direttivo.\n\n' +
-    `Come usiamo i dati: ${PRIVACY_URL}`,
+    `${NO_CONTACTS} nei testi: con una mail o un numero dentro, la scheda non arriva nella Riservata. La tua mail ` +
+    'va solo nella domanda «La tua mail».\n\n' +
+    `Come usiamo i dati: ${FORM_PRIVACY_URL}`,
   confirmation:
     'Grazie! La scheda è arrivata. Nella Riservata, in «Da approvare», la vedrai entro 10 minuti.\n\n' +
     `Torna alla Bussola: ${BUSSOLA_URL}/riservata`,
@@ -350,6 +403,23 @@ export function answerFrom<F extends string>(
 export const answerFromItems = (items: { title: string; response: unknown }[]): UpdateAnswer =>
   answerFrom(UPDATE_FORM, items)
 
+/**
+ * La prima, fra le risposte date, con una mail o un numero di telefono dentro, con la sua domanda: «c'è un numero di
+ * telefono in «Qual è il prossimo passo?»». Null se non ce n'è. `fields` sono i testi liberi che dal Foglio andrebbero
+ * su Cloudflare: chi applica le risposte, con un contatto lì dentro, lascia la risposta «da controllare» (TB).
+ */
+export function contactInAnswer<F extends string>(
+  spec: { questions: readonly Question<F>[] },
+  answer: Record<F, string>,
+  fields: readonly F[],
+): string | null {
+  for (const field of fields) {
+    const problem = contactIn(answer[field])
+    if (problem) return `${problem} in «${spec.questions.find((question) => question.field === field)?.title ?? field}»`
+  }
+  return null
+}
+
 /** Le domande che un Modulo già creato non ha: nate dopo, la preparazione non le aggiunge da sé. */
 export const missingQuestions = <F extends string>(
   spec: { questions: readonly Question<F>[] },
@@ -396,6 +466,12 @@ export function prefilledUrl<P extends Prefilled>(links: PrefillLinks<P>, values
 
 /** Il cantiere si scrive nel Modulo col titolo e l'id, e dall'id si ritrova. */
 export const projectLabel = (project: { id: string; title: string }) => `${project.title} (${project.id})`
+
+/**
+ * L'id di un cantiere come lo scrive il motore: CAN- e le cifre. Il Modulo ritrova un cantiere solo da un id così: con
+ * un altro («prova-1», il 13/11/2026) la risposta farebbe nascere un cantiere nuovo invece di aggiornarlo.
+ */
+export const isProjectId = (id: string) => /^CAN-\d+$/.test(id)
 
 export function projectIdIn(answer: string): string | null {
   const ids = answer.match(/\bCAN-\d+\b/g)

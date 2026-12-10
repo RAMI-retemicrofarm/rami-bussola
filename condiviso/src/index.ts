@@ -1,6 +1,46 @@
 // Ciò che lega il motore (Apps Script) e la vetrina (Pages): le chiavi di KV e i tipi delle istantanee (ADR 0001).
 // Gira in due runtime, quindi niente API di Node, di Workers o di Google: solo ES2020.
 export {
+  ACTIONS_VECTOR,
+  applyPayload,
+  checkSigned,
+  cleanProgressText,
+  confirmPayload,
+  deliverPayload,
+  DOOR_ACTIONS,
+  DOOR_OUTCOMES,
+  doorAnswerJson,
+  isEmailShape,
+  joinPayload,
+  linkPayload,
+  NONCE_SECONDS,
+  parseApplyPayload,
+  parseConfirmPayload,
+  parseDeliverPayload,
+  parseDoorAnswer,
+  parseJoinPayload,
+  parseLinkPayload,
+  parseProgressPayload,
+  parseSignedRequest,
+  PROGRESS_MAX,
+  progressPayload,
+  sameHex,
+  SECRET_MIN_LENGTH,
+  signedRequestBody,
+  signingInput,
+  SIGNATURE_WINDOW_MS,
+  type ApplyRequest,
+  type ConfirmRequest,
+  type DeliverRequest,
+  type DoorAction,
+  type DoorAnswer,
+  type DoorOutcome,
+  type JoinRequest,
+  type LinkRequest,
+  type ProgressRequest,
+  type SignedRequest,
+} from './actions.ts'
+export {
   commitmentCoverage,
   COMMITMENT_OUTCOME_LABELS,
   COMMITMENT_OUTCOMES,
@@ -12,14 +52,17 @@ export {
   COMMITMENT_TERMS,
   coverageLabel,
   COVERAGE_TARGET_PERCENT,
+  isCommitmentId,
   isCommitmentStatus,
   isCovered,
   isPublicStatus,
+  PROGRESS_SHOWN,
   toCover,
   type CommitmentOutcome,
   type CommitmentPay,
   type CommitmentStatus,
   type CommitmentTerm,
+  type ProgressNote,
   type ReservedCommitment,
   type SiteCommitment,
 } from './commitments.ts'
@@ -42,6 +85,7 @@ export {
 export {
   countsTowardsDues,
   DEFAULT_DUES_SETTINGS,
+  duesReason,
   findPossibleDuplicate,
   firstFreeYear,
   isFirstQuota,
@@ -60,8 +104,24 @@ export {
   type PaymentMethod,
   type PaymentStatus,
 } from './dues.ts'
+export {
+  ENTRY_KEY,
+  entryUntil,
+  isLinkKey,
+  LINKS_KEY,
+  memberLinkUrl,
+  parseEntrySnapshot,
+  parseLinksSnapshot,
+  SESSION_DAYS,
+  type EntryMember,
+  type EntrySnapshot,
+  type LinksSnapshot,
+  type MemberLink,
+} from './entry.ts'
 export { bytesToHex, FINGERPRINT_VECTOR, isFingerprint, normalizeEmail } from './fingerprint.ts'
 export { HELLO_KEY, parseHello, type Hello } from './hello.ts'
+export { isMemberNumber } from './member-number.ts'
+export { contactIn, hasEmail, maskContacts } from './personal-data.ts'
 export { MEMBERS_KEY, parseMembersSnapshot, type MembersSnapshot } from './members-snapshot.ts'
 export {
   daysBetween,
@@ -84,6 +144,7 @@ export {
 export { RENEWAL_TARGET_PERCENT, renewals, renewalsLabel, type Renewals } from './renewals.ts'
 export {
   canEnter,
+  isOfficePageUrl,
   parseReservedSnapshot,
   recentResolutions,
   RESERVED_KEY,
@@ -102,6 +163,7 @@ export {
 export {
   addMinutes,
   COORDINATION_ID,
+  isIban,
   isLinkUrl,
   isLocalDateTime,
   isMeetUrl,
@@ -120,8 +182,10 @@ export {
   type Meeting,
   type Referent,
   type SiteDeadline,
+  type SiteDues,
   type SiteGroup,
   type SiteLink,
+  type SiteProject,
   type SiteSnapshot,
 } from './site.ts'
 export {

@@ -8,6 +8,7 @@ import {
   reservedWithOffice,
   SEMI_FOLDER,
   siteFixture,
+  siteWithCommitments,
   visibleText,
 } from './testing.ts'
 
@@ -32,7 +33,7 @@ describe('search', () => {
   })
 
   it('una ricerca vuota non trova niente', () => {
-    expect(search('  ', data())).toEqual({ groups: [], projects: [], links: [] })
+    expect(search('  ', data())).toEqual({ groups: [], projects: [], commitments: [], links: [] })
   })
 })
 
@@ -95,5 +96,35 @@ describe('/cerca', () => {
     const { html } = await requestPage('/cerca', EMAILS.board)
     expect(html).toContain('role="search"')
     expect(html).not.toContain('Nessun risultato')
+  })
+
+  // TSb: qui la ricerca è l'unica azione, e il suo tasto resta pieno; nella Home è di carta (home.test.tsx).
+  it('il modulo è «cerca sola», col tasto pieno', async () => {
+    const { html } = await requestPage('/cerca?q=mercati', EMAILS.board)
+    expect(html).toMatch(/<form class="cerca sola" action="\/cerca" method="get" role="search">/)
+    expect(html).toContain('<button type="submit" class="btn mini">Cerca</button>')
+  })
+
+  // TSb: gli elenchi senza scatola, nelle quattro sezioni dei risultati.
+  it.each([
+    ['Semi', 'trovati-gruppi'],
+    ['mercati', 'trovati-cantieri'],
+    ['semenzai', 'trovati-impegni'],
+    ['verbali', 'trovati-link'],
+  ])('i risultati per «%s» stanno sotto il titolo, senza scatola', async (query, id) => {
+    const site = siteWithCommitments()
+    const { html } = await requestPage(`/cerca?q=${query}`, EMAILS.board, { site })
+    expect(html).toMatch(new RegExp(`<h2 id="${id}">[^<]+</h2><ul class="elenco righe">`))
+    expect(html).not.toContain('class="elenco card"')
+  })
+})
+
+// /link: le altre prove della pagina stanno in pages.test.tsx; qui quella di TSb, che è di chi scrive link.tsx.
+describe('/link', () => {
+  it('le righe dei link stanno sotto il titolo, senza scatola', async () => {
+    const { html } = await requestPage('/link', EMAILS.board)
+    const main = html.match(/<main[^>]*>([\s\S]*?)<\/main>/)?.[1] ?? ''
+    expect(main).toMatch(/<p class="sub">[^<]+<\/p>\s*<div class="righe"><article class="riga"/)
+    expect(main).not.toContain('class="card"')
   })
 })

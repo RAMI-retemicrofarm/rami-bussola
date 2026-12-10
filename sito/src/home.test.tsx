@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { QUESTIONS } from './home.tsx'
-import { at, daysAgo, EMAILS, MEET, requestPage, reservedFixture, siteFixture, visibleText } from './testing.ts'
+import {
+  at,
+  daysAgo,
+  EMAILS,
+  MEET,
+  requestPage,
+  reservedFixture,
+  siteFixture,
+  siteWithCommitments,
+  visibleText,
+} from './testing.ts'
 import { formatDay, formatMeeting } from './ui.tsx'
 
 /** Una sezione della Home, dal suo titolo al titolo dopo. */
@@ -10,6 +20,18 @@ const section = (html: string, title: string) => {
   const end = html.indexOf('<h2', start + 1)
   return html.slice(start, end < 0 ? undefined : end)
 }
+
+/** Il primo tag dopo il titolo della sezione: il contenitore delle sue righe. */
+const afterTitle = (html: string, title: string) => html.match(new RegExp(`>${title}</h2>\\s*(<[^>]*>)`))?.[1] ?? ''
+
+/** I tasti pieni della pagina: un link o un bottone `btn` senza `sec` né `discreto`. */
+const fullButtons = (html: string) =>
+  [...html.matchAll(/<(?:a|button)\b[^>]*\bclass="([^"]*)"[^>]*>/g)]
+    .filter(([, classes]) => {
+      const list = classes!.split(' ')
+      return list.includes('btn') && !list.includes('sec') && !list.includes('discreto')
+    })
+    .map(([tag]) => tag)
 
 const today = () => daysAgo(0)
 
@@ -128,6 +150,29 @@ describe('la Home', () => {
     const { html } = await requestPage('/', EMAILS.board)
     expect(html).toMatch(/<form class="cerca" action="\/cerca" method="get" role="search">/)
     expect(html).toContain('<label for="q">')
+  })
+
+  // TSb: nella Home la ricerca non è l'azione principale, e il suo tasto è di carta; resta pieno nella pagina Cerca.
+  it('«Cerca» è un tasto di carta, e la Home ha al più un tasto pieno', async () => {
+    for (const email of [EMAILS.board, EMAILS.rep]) {
+      const { html } = await requestPage('/', email)
+      expect(html).toContain('<button type="submit" class="btn sec mini">Cerca</button>')
+      expect(fullButtons(html).length).toBeLessThanOrEqual(1)
+    }
+    // Il pieno che resta è «Entra su Meet».
+    expect(fullButtons((await requestPage('/', EMAILS.board)).html)).toEqual([
+      expect.stringContaining(`href="${MEET.orti}"`),
+    ])
+  })
+
+  // TSb: gli elenchi senza scatola. Le righe stanno sotto il loro titolo; il contorno resta al prossimo incontro.
+  it('gli elenchi stanno sotto il titolo, senza scatola', async () => {
+    const { html } = await requestPage('/', EMAILS.board, { site: siteWithCommitments() })
+    for (const title of ['Cosa succede', 'Prossime scadenze', 'Cerchiamo persone: 2 impegni', 'I tuoi link']) {
+      expect(afterTitle(html, title)).toBe('<div class="righe">')
+      expect(section(html, title)).not.toContain('class="card"')
+    }
+    expect(html).toContain('<section class="card" id="incontro" aria-labelledby="prossimo-incontro">')
   })
 
   it('senza l’istantanea del sito lo dice a parole, e il resto si vede', async () => {

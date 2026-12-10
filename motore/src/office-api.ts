@@ -10,6 +10,7 @@ import type {
   Renewals,
 } from '@bussola/condiviso'
 import type { OfficeDeadline } from './agenda.ts'
+import type { OfficeCleanup } from './cleanup.ts'
 import type { MembersPublication } from './members-snapshot.ts'
 import type { BankLine, ToMatch } from './reconcile.ts'
 import type { RegisterState } from './register.ts'
@@ -28,6 +29,16 @@ export const OFFICE_CALLS = [
   'officeIgnoreBankLine',
   'officeDeadlineDone',
   'officeSaveRegister',
+  // Da T9: i link personali, dalla scheda del socio.
+  'officeSendLink',
+  'officeWhatsAppLink',
+  'officeRetireLinks',
+  // Da T5: «Scrivi ai soci».
+  'officeWritePreview',
+  'officeWriteSend',
+  'officeWriteWhatsApp',
+  'officeWriteMarked',
+  'officeWriteStop',
 ] as const
 export type OfficeCall = (typeof OFFICE_CALLS)[number]
 
@@ -119,11 +130,18 @@ export type OfficeDashboard = {
   /** «Salute» del Foglio contenuti, una riga per pezzo. */
   health: HealthLine[]
   register: RegisterState
+  /** Da T8: la pulizia dei dati scaduti, dall'ultimo giro. Le righe in dubbio stanno in `toCheck`. */
+  cleanup: OfficeCleanup
   publication: MembersPublication
   /** Il Foglio contenuti non si legge, o non è collegato: le scadenze e «Salute» mancano per questo. */
   contentProblem: string
   /** Da T6: le righe di «Impegni» che aspettano la scheda; null se la scheda non c'è o non si legge. */
   commitmentsToWrite: number | null
+  /**
+   * Da T10: gli impegni ratificati presi, in corso o consegnati, con chi li ha presi, nell'ordine di «Impegni»; vuoto
+   * se non ce ne sono o la scheda non c'è. I nomi stanno solo qui, nella pagina della segreteria.
+   */
+  commitmentsTaken: TakenCommitment[]
   /** Le voci di «Accessi», solo per il segretario; null per gli altri. */
   access: {
     /** Gli ultimi 30 giorni, dal più recente. */
@@ -132,6 +150,99 @@ export type OfficeDashboard = {
     sharingCheckedOn: CalendarDate | ''
     sharing: SharingFinding[]
   } | null
+  /** Da T11a: le mail tornate indietro degli ultimi 7 giorni, dal controllo di ogni ora; null prima del primo. */
+  bounced: OfficeBounces | null
+}
+
+/**
+ * Da T10: l'incaricato o il sostituto di un impegno, dal numero scritto in «Impegni» e da «Soci». `number` vuoto: nella
+ * cella c'è altro, di solito un nome; `name` vuoto: il numero non è in «Soci».
+ */
+export type CommitmentPerson = { number: string; name: string; leftOn: CalendarDate | '' }
+
+/** Da T10: un impegno preso, in «Oggi». La persona è null quando la cella è vuota. */
+export type TakenCommitment = {
+  id: string
+  title: string
+  assignee: CommitmentPerson | null
+  substitute: CommitmentPerson | null
+}
+
+/** Da T11a: una mail tornata indietro, in «Oggi». Niente indirizzi né testo della mail: il giorno, il codice, i soci. */
+export type BouncedMail = {
+  day: CalendarDate
+  /** Il codice di stato del rimbalzo, «5.1.1»; vuoto se non lo dice. La pagina lo dice a parole. */
+  status: string
+  /**
+   * I soci che avevano quell'indirizzo quando è tornata; vuoto se non era di nessun socio. `corrected`: in «Soci» la
+   * mail del socio non è più quella tornata indietro; `noEmail`: e non ce n'è un'altra, o il socio non c'è più.
+   */
+  members: { number: string; corrected: boolean; noEmail: boolean }[]
+  /** Il rimbalzo non diceva a quale indirizzo era: non si sa se era di un socio. */
+  noAddress: boolean
+}
+
+export type OfficeBounces = {
+  /** «23/11/2026 10:40»: l'ultimo controllo riuscito; vuoto se nessuno è riuscito. */
+  checkedAt: string
+  /** L'ora dell'ultimo tentativo, se non è riuscito; vuota se è riuscito. */
+  failedAt: string
+  /** Nessun tentativo da più di tre ore: il giro non cerca più. */
+  stale: boolean
+  /** Più mail tornate di quante un controllo ne legge: l'elenco può non essere intero. */
+  capped: boolean
+  /** Dalla più recente. */
+  mails: BouncedMail[]
+}
+
+/** «Scrivi ai soci» (T5): sollecito, convocazione, comunicazione, apertura. */
+export type SendKind = 'reminder' | 'notice' | 'message' | 'opening'
+
+/** L'ultimo invio, nella vista: «Scrivi ai soci» e «Oggi». */
+export type OfficeSending = {
+  sendKind: SendKind
+  /** La cella «anno o assemblea»: «2026», «Assemblea del 17/1/2027», «apertura». */
+  ref: string
+  subject: string
+  startedOn: CalendarDate
+  sender: string
+  /** Le persone con la mail: quante in tutto, quante mandate. */
+  total: number
+  sent: number
+  /** sending: restano mail, partono da sole; paused: ferme (pausedBecause); stopped: «Ferma l'invio»; done: tutte. */
+  state: 'sending' | 'paused' | 'stopped' | 'done'
+  pausedBecause: 'mailQuota' | 'publication' | ''
+  /** Le mail che non sono partite. */
+  failed: WriteRecipient[]
+  /** Chi è uscito dall'elenco dopo la conferma (un recesso, una quota pagata): non riceve la mail. */
+  skipped: WriteRecipient[]
+  /** Da sentire su WhatsApp, ancora da segnare. */
+  whatsApp: WriteWhatsAppRecipient[]
+}
+
+/** Nella vista, per il modulo di «Scrivi ai soci». */
+export type OfficeWrite = {
+  /** L'apertura si sceglie solo se il titolare l'ha accesa (T11a). */
+  openingEnabled: boolean
+  /** Per tipo, quante persone con la mail e quante senza. */
+  recipients: Record<SendKind, { mail: number; whatsApp: number }>
+  /** Oggetto e testo di partenza, per tipo. */
+  drafts: Record<SendKind, { subject: string; body: string }>
+}
+
+/** «Messaggi»: le due schede del Foglio soci. `missing`: le schede che non ci sono ancora. */
+export type OfficeMessages = {
+  channels: { channel: string; person: string; substitute: string }[]
+  /** Sempre i cinque tasti, in ordine; `found` false se la scheda non ha la riga. */
+  answers: {
+    button: string
+    kind: 'ready' | 'pass'
+    found: boolean
+    text: string
+    passTo: string
+    how: string
+  }[]
+  missing: string[]
 }
 
 export type OfficeView = {
@@ -153,6 +264,10 @@ export type OfficeView = {
   /** Per cognome e nome. */
   members: OfficeMember[]
   dashboard: OfficeDashboard
+  /** Da T5: «Scrivi ai soci», l'ultimo invio (null se non ce n'è) e «Messaggi». */
+  write: OfficeWrite
+  sending: OfficeSending | null
+  messages: OfficeMessages
 }
 
 /** `email` è l'account di chi guarda, già senza maiuscole e spazi. */
@@ -196,6 +311,10 @@ export type InvalidField = {
     | 'measure'
     | 'bank'
     | 'deadline'
+    | 'sendKind'
+    | 'subject'
+    | 'body'
+    | 'assemblyDate'
   message: string
 }
 
@@ -263,7 +382,20 @@ export type IgnoreBankLineInput = {
 export type DeadlineDoneInput = { person: string; deadlineId: string; measure?: string }
 export type SaveRegisterInput = { person: string }
 
-/** Il cambio è fatto e la vista è rifatta; `mail` dice se al socio è partita la ricevuta. */
+/** «Manda il link», «Copia il messaggio per WhatsApp» e «Ritira i link», dalla scheda del socio (T9). */
+export type MemberLinkInput = { person: string; memberNumber: string }
+
+/**
+ * «Copia il messaggio per WhatsApp»: il link è creato, e `text` è il messaggio da mandare al socio in privato. È
+ * l'unica risposta che porta un link in chiaro: la pagina lo mostra e non lo conserva.
+ */
+export type WhatsAppLinkResult =
+  NoAccess | OfficeError | InvalidField | { kind: 'message'; text: string; view: OfficeView }
+
+/**
+ * Il cambio è fatto e la vista è rifatta; `mail` dice se al socio è partita la ricevuta o, per «Manda il link», la
+ * mail col link.
+ */
 export type ChangeResult = NoAccess | OfficeError | InvalidField | { kind: 'done'; view: OfficeView; mail: MailOutcome }
 
 export type ImportResult =
@@ -282,3 +414,56 @@ export type ImportResult =
       matched: number
       view: OfficeView
     }
+
+export type WriteDraft = {
+  person: string
+  sendKind: SendKind
+  subject: string
+  body: string
+  /** Solo per la convocazione: il giorno dell'Assemblea, «AAAA-MM-GG»; vuoto per gli altri. */
+  assemblyDate: string
+}
+export type WriteSendInput = WriteDraft & {
+  /** Una per anteprima: la stessa conferma ripetuta vale una. */
+  key: string
+  /** La conferma in più, quando negli ultimi 7 giorni è partito un invio dello stesso tipo. */
+  again: boolean
+  /** L'impronta dell'anteprima (`WritePreview.check`): se i dati sono cambiati, la conferma risponde `stale`. */
+  check: string
+}
+/** `name` è «Nome Cognome». */
+export type WriteRecipient = { number: string; name: string }
+export type WriteWhatsAppRecipient = WriteRecipient & { phone: string }
+
+export type WritePreview = {
+  kind: 'preview'
+  sendKind: SendKind
+  /** Le persone con una mail: «Stai per scrivere a N persone». */
+  count: number
+  /** Tutte quelle con la mail, nell'ordine di Soci: la pagina mostra le prime tre e «l'elenco intero». */
+  recipients: WriteRecipient[]
+  subject: string
+  /** Il testo intero, come lo riceve il primo, senza HTML; per l'apertura il link è un segnaposto. Vuoto se count = 0. */
+  sample: string
+  /** I senza mail: andranno in «Da sentire su WhatsApp». */
+  whatsApp: WriteWhatsAppRecipient[]
+  /** Convocazione: il giorno, i giorni che mancano, e se sono meno di 15 (statuto, art. 7); null per gli altri. */
+  assembly: { date: CalendarDate; daysLeft: number; tooSoon: boolean } | null
+  /** Convocazione: la scadenza che si segna fatta alla fine delle mail; null se non c'è (o per gli altri tipi). */
+  deadline: { id: string; what: string; date: CalendarDate } | null
+  /** Un invio dello stesso tipo negli ultimi 7 giorni: il giorno dell'ultimo e quante righe. */
+  recent: { date: CalendarDate; count: number } | null
+  /** Le mail che partono oggi, se la scorta di Google non basta per tutte; null se bastano. */
+  todayLimit: number | null
+  /** Sollecito senza un IBAN valido in «Impostazioni della segreteria»: la mail non dice come pagare. */
+  missingIban: boolean
+  /**
+   * L'impronta di tipo, «anno o assemblea», oggetto, testo, giorno dell'Assemblea e numeri dei soci con la mail e senza:
+   * la conferma la rifà, e se è diversa non manda niente.
+   */
+  check: string
+}
+export type WritePreviewResult = NoAccess | OfficeError | InvalidField | WritePreview
+
+/** «Manda»: `stale` se i dati sono cambiati dall'anteprima, e non si è scritto niente; l'esito sta in `view.sending`. */
+export type WriteSendResult = ChangeResult | { kind: 'stale'; message: string }

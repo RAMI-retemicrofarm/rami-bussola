@@ -5,7 +5,7 @@
 // esce da qui.
 import { isCalendarDate, type CalendarDate, type Stage } from '@bussola/condiviso'
 import { parseStage, type GroupRow, type ProjectRow } from './content.ts'
-import { projectIdIn, type FormResponse } from './form.ts'
+import { contactInAnswer, projectIdIn, UPDATE_FORM, type FormResponse, type UpdateField } from './form.ts'
 
 export type ProjectChange = {
   id: string
@@ -25,6 +25,13 @@ export type ProjectChange = {
 export type ResponseOutcome = { response: FormResponse; outcome: string }
 
 export const NOT_APPLIED = 'da controllare'
+
+/**
+ * I testi liberi di una risposta che vanno nella scheda «Cantieri», e da lì su Cloudflare. Con una mail o un numero di
+ * telefono in uno di questi la risposta non si applica (TB): entrando nel Foglio fermerebbe la Riservata per tutti, a
+ * ogni giro, finché qualcuno non corregge la cella. «Chi sei?» non c'è: resta in «Aggiornamenti».
+ */
+const PUBLISHED_TEXTS: readonly UpdateField[] = ['news', 'nextStep', 'help']
 
 const numberOf = (id: string) => Number(/^CAN-(\d+)$/.exec(id)?.[1] ?? 0)
 const sameTitle = (a: string, b: string) =>
@@ -76,6 +83,12 @@ export function applyUpdates(
         : undefined
     if (projectId && existing?.groupId !== group.id) {
       reject(`il cantiere ${projectId} non è di questo gruppo`)
+      continue
+    }
+    // Il nome scritto nel Modulo conta solo senza l'id: con l'id il titolo resta quello del Foglio.
+    const contact = contactInAnswer(UPDATE_FORM, answer, projectId ? PUBLISHED_TEXTS : ['project', ...PUBLISHED_TEXTS])
+    if (contact) {
+      reject(contact)
       continue
     }
     const fields = {

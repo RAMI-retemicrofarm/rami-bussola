@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ACCESS_COPY_KEY } from './access-log.ts'
 import { DEMO_EMAILS, demoSheets } from './demo.ts'
 import { OFFICE_ADDRESS, SOCI_SHEETS } from './members.ts'
 import { memoryState, memoryWorkbook } from './memory.ts'
@@ -69,6 +70,10 @@ describe('runSharingCheck', () => {
         [...SOCI_SHEETS.settings.columns],
         ['legge il Foglio soci', DEMO_EMAILS.keeper, 'chi cura la Bussola'],
       ],
+      [SOCI_SHEETS.accessLog.name]: [
+        [...SOCI_SHEETS.accessLog.columns],
+        [new Date('2026-11-01T10:00:00Z'), 'rossana@example.org', 'D3', 'sì', 'no'],
+      ],
     })
   const everyone = [
     'amministratore.bussola@example.org',
@@ -79,11 +84,13 @@ describe('runSharingCheck', () => {
   ]
   const deps = (change: Partial<SharingCheckDeps> = {}): SharingCheckDeps => ({
     soci: soci(),
+    accessGrid: { rows: 1000, columns: 26 },
     content: () => memoryWorkbook(demoSheets(new Date('2026-11-05T09:00:00Z'))),
     owner: 'amministratore.bussola@example.org',
     sociSheet: item({ editors: everyone }),
     bussolaFolder: item({ where: SHARING_PLACES.bussolaFolder, viewers: everyone }),
     libroFolder: item({ where: SHARING_PLACES.libroFolder, viewers: everyone }),
+    exportsFolder: null,
     state: memoryState(),
     today: '2026-11-05',
     ...change,
@@ -119,6 +126,36 @@ describe('runSharingCheck', () => {
     expect(readSharingReport(state)).toEqual({ checkedOn: '', findings: [] })
     const report = runSharingCheck(deps({ state }))
     expect(readSharingReport(state)).toEqual({ checkedOn: '2026-11-05', findings: report.findings })
+  })
+
+  it('ricorda anche «Accessi» com’è: il registro ne prende il «valore prima» di ciò che si incolla o si svuota', () => {
+    const state = memoryState()
+    runSharingCheck(deps({ state }))
+    // Con la griglia della scheda e le righe che il registro ha ora: se cambiano, ciò che è ricordato non vale più.
+    expect(JSON.parse(state.get(ACCESS_COPY_KEY) ?? '{}')).toEqual({
+      grid: [1000, 26],
+      logged: 1,
+      cells: [
+        [...SOCI_SHEETS.access.columns],
+        ['Rossana Ferri', 'Rossana@example.org', 'segretario', 'sì', 'sì', 'no'],
+        ['Ugo Bassi', 'ugo@example.org', 'tesoriere', 'no', 'sì', 'sì'],
+      ],
+    })
+  })
+
+  it('la cartella «Esportazioni» ha lo stesso elenco dei Fogli: il Direttivo non c’è (T8)', () => {
+    const report = runSharingCheck(
+      deps({
+        sociSheet: item({}),
+        bussolaFolder: item({ where: SHARING_PLACES.bussolaFolder }),
+        libroFolder: null,
+        exportsFolder: item({ where: SHARING_PLACES.exportsFolder, viewers: everyone }),
+      }),
+    )
+    expect(report.findings).toEqual([
+      { where: 'la cartella «Esportazioni»', account: DEMO_EMAILS.board, access: 'lettura' },
+      { where: 'la cartella «Esportazioni»', account: 'ugo@example.org', access: 'lettura' },
+    ])
   })
 
   it('senza la cartella «Libro soci» la salta, e non apre il Foglio contenuti', () => {

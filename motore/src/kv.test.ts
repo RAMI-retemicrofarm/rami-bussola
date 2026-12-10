@@ -78,3 +78,32 @@ describe('cloudflareKv, per l’uso', () => {
     expect(() => cloudflareKv(config, fetch).delete(['a'])).toThrow(/500 cancellando 1 chiavi/)
   })
 })
+
+describe('cloudflareKv, per le esportazioni (T8)', () => {
+  it('legge una chiave con una GET, e il testo come UTF-8: Cloudflare non dice in che alfabeto è', () => {
+    const charsets: unknown[] = []
+    const urls: string[] = []
+    const fetch: HttpFetch = (url, params) => {
+      urls.push(`${params.method} ${url}`)
+      return {
+        getResponseCode: () => 200,
+        getContentText: (charset?: string) => {
+          charsets.push(charset)
+          return '{"titolo":"Perché"}'
+        },
+      }
+    }
+    expect(cloudflareKv(config, fetch).get('v1/sito.json')).toBe('{"titolo":"Perché"}')
+    expect(urls).toEqual([
+      'get https://api.cloudflare.com/client/v4/accounts/acc123/storage/kv/namespaces/ns456/values/v1%2Fsito.json',
+    ])
+    expect(charsets).toEqual(['UTF-8'])
+  })
+
+  it('una chiave che non c’è è null; ogni altra risposta si ferma', () => {
+    expect(cloudflareKv(config, fakeFetch(404, '{"success":false}').fetch).get('v1/sito.json')).toBeNull()
+    expect(() => cloudflareKv(config, fakeFetch(503, 'giù').fetch).get('v1/sito.json')).toThrow(
+      'KV ha risposto 503 leggendo v1/sito.json: giù',
+    )
+  })
+})

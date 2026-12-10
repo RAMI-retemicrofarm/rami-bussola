@@ -2,6 +2,7 @@ import { romeDate, romeDateTime } from '@bussola/condiviso'
 import { describe, expect, it } from 'vitest'
 import {
   ContentError,
+  isJoinGroupId,
   readAmount,
   readBudget,
   readDeadlines,
@@ -15,6 +16,7 @@ import {
   readPeople,
   readProjects,
   readReferents,
+  referentEmails,
   readResolutions,
   readRole,
   readSettings,
@@ -122,6 +124,21 @@ describe('readProjects', () => {
     expect(warnings).toEqual(['«Cantieri», riga 2: manca l’id, il cantiere non si pubblica.'])
   })
 
+  // Il 13/11/2026 un cantiere scritto a mano con l'id «prova-1» ha avuto il tasto, e la risposta del Modulo ha fatto
+  // nascere CAN-0001 invece di aggiornarlo: il Modulo ritrova un cantiere solo da un id CAN-… (form.ts).
+  it('un id che non è nella forma CAN-0001 si pubblica, e lo dice: dal Modulo non si aggiornerebbe', () => {
+    const { list, warnings } = projects([
+      { ...base, id: 'prova-1' },
+      { ...base, id: 'CAN-12' },
+      { ...base, id: 'can-0003' },
+    ])
+    expect(list.map((project) => project.id)).toEqual(['prova-1', 'CAN-12', 'can-0003'])
+    expect(warnings).toEqual([
+      '«Cantieri», riga 2: l’id «prova-1» non è nella forma CAN-0001: il Modulo non ritroverebbe il cantiere, che esce senza il tasto per aggiornarlo. Cambia l’id nel Foglio.',
+      '«Cantieri», riga 4: l’id «can-0003» non è nella forma CAN-0001: il Modulo non ritroverebbe il cantiere, che esce senza il tasto per aggiornarlo. Cambia l’id nel Foglio.',
+    ])
+  })
+
   it('un id che c’è già vale per la prima riga; la seconda non si pubblica, e lo dice', () => {
     const { list, warnings } = projects([base, { ...base, titolo: 'Copia' }])
     expect(list.map((project) => project.title)).toEqual(['Mercati'])
@@ -132,12 +149,23 @@ describe('readProjects', () => {
 describe('readPeople', () => {
   const read = (sheets = demoSheets(now)) => {
     const warnings: string[] = []
-    return { list: readPeople(readTable(memoryWorkbook(sheets), SHEETS.people), warnings), warnings }
+    const workbook = memoryWorkbook(sheets)
+    const groups = readGroups(readTable(workbook, SHEETS.groups))
+    return { list: readPeople(readTable(workbook, SHEETS.people), warnings, groups), warnings }
+  }
+  /** Le cinque persone finte, più le righe date: mail, ruoli, GdL e, se serve, numero socio. */
+  const withRows = (...rows: [email: string, roles: string, group?: string, memberNumber?: string | number][]) => {
+    const sheets = demoSheets(now)
+    rows.forEach(([email, roles, group = '', memberNumber = ''], i) =>
+      sheets['Persone della Riservata']?.push([`PER-${10 + i}`, email, memberNumber, roles, group]),
+    )
+    return read(sheets)
   }
 
   it('legge uno o più ruoli, scritti a parole', () => {
     const sheets = demoSheets(now)
-    sheets['Persone della Riservata']?.push(['PER-09', 'cura@example.org', 56, 'Direttivo, cura della Bussola', ''])
+    // Una mail che nei dati finti non c'è: con quella di «cura» sarebbe la stessa persona, già letta.
+    sheets['Persone della Riservata']?.push(['PER-09', 'nuova@example.org', 56, 'Direttivo, cura della Bussola', ''])
     expect(read(sheets).list.at(-1)?.roles).toEqual(['board', 'keeper'])
   })
 
@@ -168,6 +196,228 @@ describe('readPeople', () => {
     const { list, warnings } = read(sheets)
     expect(list).toHaveLength(5)
     expect(warnings).toEqual(['«Persone della Riservata», riga 7: manca la mail.'])
+  })
+
+  // TB: la scheda la scrive a mano chi cura la Bussola, per una quarantina di persone.
+  it.each(['Orti e Suoli', ' orti e suoli ', 'gdl-ORTI'])(
+    'il GdL di un rappresentante scritto «%s», col nome o con l’id, è il suo gruppo',
+    (written) => {
+      const { list, warnings } = withRows(['nuova@example.org', 'rappresentante', written])
+      expect(list.at(-1)?.groupId).toBe('GDL-orti')
+      expect(warnings).toEqual([])
+    },
+  )
+
+  it('un rappresentante senza GdL entra, ma senza gruppo, e lo dice con la riga', () => {
+    const { list, warnings } = withRows(['nuova@example.org', 'rappresentante'])
+    expect(list.at(-1)).toMatchObject({ roles: ['rep'], groupId: null })
+    expect(warnings).toEqual([
+      '«Persone della Riservata», riga 7: è rappresentante ma il GdL è vuoto: finché manca, non ha i tasti del ' +
+        'suo gruppo. Scrivi l’id o il nome del gruppo, come nella scheda «GdL».',
+    ])
+  })
+
+  it('un rappresentante con un GdL che non esiste entra, ma senza gruppo, e lo dice con la riga', () => {
+    const { list, warnings } = withRows(['nuova@example.org', 'rappresentante', 'Orti e Suolo'])
+    expect(list.at(-1)).toMatchObject({ roles: ['rep'], groupId: null })
+    expect(warnings).toEqual([
+      '«Persone della Riservata», riga 7: il GdL «Orti e Suolo» non c’è nella scheda «GdL»: finché non è l’id o ' +
+        'il nome di un gruppo, il rappresentante non ha i tasti del suo gruppo.',
+    ])
+  })
+
+  it.each(['GDL-orti, GDL-semi', 'Orti e Suoli; Semi e Biodiversità', 'GDL-orti / Semi e Biodiversità'])(
+    'con due gruppi nel GdL («%s») vale il primo, e lo dice con la riga',
+    (written) => {
+      const { list, warnings } = withRows(['nuova@example.org', 'rappresentante', written])
+      expect(list.at(-1)?.groupId).toBe('GDL-orti')
+      expect(warnings).toEqual([
+        '«Persone della Riservata», riga 7: nel GdL c’è più di un gruppo, ma una persona ne rappresenta uno solo: ' +
+          'vale «Orti e Suoli», il primo che c’è nella scheda «GdL».',
+      ])
+    },
+  )
+
+  it('con un gruppo che c’è e uno che non c’è vale quello che c’è, e lo dice', () => {
+    const { list, warnings } = withRows(['nuova@example.org', 'rappresentante', 'Raccolta fondi, Semi e Biodiversità'])
+    expect(list.at(-1)?.groupId).toBe('GDL-semi')
+    expect(warnings).toEqual([
+      '«Persone della Riservata», riga 7: nel GdL c’è più di un gruppo, ma una persona ne rappresenta uno solo: ' +
+        'vale «Semi e Biodiversità», il primo che c’è nella scheda «GdL».',
+    ])
+  })
+
+  it('con due gruppi che non ci sono, nessun gruppo', () => {
+    const { list, warnings } = withRows(['nuova@example.org', 'rappresentante', 'Raccolta fondi, Orti'])
+    expect(list.at(-1)?.groupId).toBeNull()
+    expect(warnings).toEqual([
+      '«Persone della Riservata», riga 7: il GdL «Raccolta fondi, Orti» non c’è nella scheda «GdL»: finché non è ' +
+        'l’id o il nome di un gruppo, il rappresentante non ha i tasti del suo gruppo.',
+    ])
+  })
+
+  it('un nome di gruppo con la «e» dentro è un gruppo solo', () => {
+    const { list, warnings } = withRows(['nuova@example.org', 'rappresentante', 'Semi e Biodiversità'])
+    expect(list.at(-1)?.groupId).toBe('GDL-semi')
+    expect(warnings).toEqual([])
+  })
+
+  it('il GdL di chi non è rappresentante non si legge, e non dà avvisi', () => {
+    const { list, warnings } = withRows(['nuova@example.org', 'Direttivo', 'un gruppo che non c’è'])
+    expect(list.at(-1)?.groupId).toBeNull()
+    expect(warnings).toEqual([])
+  })
+
+  it.each([
+    'nuova.example.org',
+    'nuova(at)example.org',
+    'una@example.org, due@example.org',
+    'una@example.org;due@example.org',
+    'Nuova Persona <nuova@example.org>',
+    '<nuova@example.org>',
+    'mailto:nuova@example.org',
+  ])('una mail che non è una mail («%s») non entra, e lo dice con la riga', (email) => {
+    const { list, warnings } = withRows([email, 'Direttivo'])
+    expect(list).toHaveLength(5)
+    expect(warnings).toEqual([
+      '«Persone della Riservata», riga 7: la mail non si legge: manca la «@», o non è una mail sola. ' +
+        'Questa persona non entra.',
+    ])
+  })
+
+  it('la stessa mail su due righe è una persona sola, coi ruoli di tutte e due', () => {
+    const { list, warnings } = withRows(
+      ['Doppia@Example.org', 'Direttivo', '', 77],
+      [' doppia@example.org ', 'rappresentante, Direttivo', 'Semi e Biodiversità'],
+    )
+    expect(list).toHaveLength(6)
+    expect(list.at(-1)).toEqual({
+      email: 'Doppia@Example.org',
+      memberNumber: '77',
+      roles: ['board', 'rep'],
+      groupId: 'GDL-semi',
+    })
+    expect(warnings).toEqual([])
+  })
+
+  it('il numero socio di una persona su due righe è il primo che c’è', () => {
+    const { list } = withRows(['doppia@example.org', 'Direttivo'], ['doppia@example.org', 'segreteria', '', 78])
+    expect(list.at(-1)).toMatchObject({ memberNumber: '78', roles: ['board', 'office'] })
+  })
+
+  it('la stessa mail su due righe con due gruppi diversi tiene il primo, e lo dice con le due righe', () => {
+    const { list, warnings } = withRows(
+      ['doppia@example.org', 'rappresentante', 'GDL-orti'],
+      ['doppia@example.org', 'rappresentante', 'GDL-semi'],
+    )
+    expect(list).toHaveLength(6)
+    expect(list.at(-1)).toMatchObject({ roles: ['rep'], groupId: 'GDL-orti' })
+    expect(warnings).toEqual([
+      '«Persone della Riservata», riga 8: la mail c’è già alla riga 7 con un altro GdL, ma una persona ne ' +
+        'rappresenta uno solo: vale «Orti e Suoli», della riga 7.',
+    ])
+  })
+
+  it('la stessa mail su due righe con lo stesso gruppo non dà avvisi', () => {
+    const { list, warnings } = withRows(
+      ['doppia@example.org', 'rappresentante', 'GDL-orti'],
+      ['doppia@example.org', 'rappresentante', 'Orti e Suoli'],
+    )
+    expect(list.at(-1)).toMatchObject({ roles: ['rep'], groupId: 'GDL-orti' })
+    expect(warnings).toEqual([])
+  })
+
+  // Dal collaudo di TB: l'avviso sul gruppo vale per la persona, che può avere il gruppo in un'altra riga.
+  it('un rappresentante con una riga senza GdL e, più sotto, una col gruppo ha quel gruppo, senza avvisi', () => {
+    const { list, warnings } = withRows(
+      ['doppia@example.org', 'rappresentante'],
+      ['doppia@example.org', 'rappresentante', 'GDL-orti'],
+    )
+    expect(list.at(-1)).toMatchObject({ roles: ['rep'], groupId: 'GDL-orti' })
+    expect(warnings).toEqual([])
+  })
+
+  it('un rappresentante con una riga col gruppo e, più sotto, una senza GdL ha quel gruppo, senza avvisi', () => {
+    const { list, warnings } = withRows(
+      ['doppia@example.org', 'rappresentante', 'GDL-orti'],
+      ['doppia@example.org', 'rappresentante, Direttivo'],
+    )
+    expect(list.at(-1)).toMatchObject({ roles: ['rep', 'board'], groupId: 'GDL-orti' })
+    expect(warnings).toEqual([])
+  })
+
+  it('un rappresentante su due righe, tutte e due senza GdL, resta senza gruppo, e lo dice per ogni riga', () => {
+    const { list, warnings } = withRows(
+      ['doppia@example.org', 'rappresentante'],
+      ['doppia@example.org', 'rappresentante'],
+    )
+    expect(list.at(-1)).toMatchObject({ roles: ['rep'], groupId: null })
+    expect(warnings).toEqual(
+      [7, 8].map(
+        (line) =>
+          `«Persone della Riservata», riga ${line}: è rappresentante ma il GdL è vuoto: finché manca, non ha i ` +
+          'tasti del suo gruppo. Scrivi l’id o il nome del gruppo, come nella scheda «GdL».',
+      ),
+    )
+  })
+
+  it.each([
+    [
+      'più sotto',
+      ['doppia@example.org', 'rappresentante', 'Orti e Suolo'],
+      ['doppia@example.org', 'rappresentante', 'GDL-semi'],
+      7,
+      8,
+    ],
+    [
+      'più sopra',
+      ['doppia@example.org', 'rappresentante', 'GDL-semi'],
+      ['doppia@example.org', 'rappresentante', 'Orti e Suolo'],
+      8,
+      7,
+    ],
+  ] satisfies [string, [string, string, string], [string, string, string], number, number][])(
+    'un GdL che non esiste, quando la stessa persona ne ha uno buono %s, lo dice e dice quale vale',
+    (_where, first, second, wrong, good) => {
+      const { list, warnings } = withRows(first, second)
+      expect(list.at(-1)).toMatchObject({ roles: ['rep'], groupId: 'GDL-semi' })
+      expect(warnings).toEqual([
+        `«Persone della Riservata», riga ${wrong}: il GdL «Orti e Suolo» non c’è nella scheda «GdL»: per questa ` +
+          `persona vale «Semi e Biodiversità», della riga ${good}.`,
+      ])
+    },
+  )
+
+  it('gli avvisi restano nell’ordine delle righe, anche quello sul gruppo che si decide alla fine', () => {
+    const { warnings } = withRows(
+      ['una@example.org', 'rappresentante'],
+      ['due@example.org', 'Direttivo, tesoreria'],
+      ['tre@example.org', 'rappresentante', 'Orti e Suolo'],
+    )
+    expect(warnings.map((warning) => warning.slice(0, 60))).toEqual([
+      '«Persone della Riservata», riga 7: è rappresentante ma il Gd',
+      '«Persone della Riservata», riga 8: il ruolo «tesoreria» non ',
+      '«Persone della Riservata», riga 9: il GdL «Orti e Suolo» non',
+    ])
+  })
+
+  it('un ruolo scritto più volte nella stessa riga vale una volta', () => {
+    const { list, warnings } = withRows([
+      'nuova@example.org',
+      'Direttivo, direttivo, rappresentante, Direttivo',
+      'GDL-orti',
+    ])
+    expect(list.at(-1)).toMatchObject({ roles: ['board', 'rep'], groupId: 'GDL-orti' })
+    expect(warnings).toEqual([])
+  })
+
+  it('chi legge la scheda solo per mail e ruoli non passa i gruppi: nessun gruppo e nessun avviso sui gruppi', () => {
+    const sheets = demoSheets(now)
+    sheets['Persone della Riservata']?.push(['PER-10', 'nuova@example.org', '', 'rappresentante', 'non esiste'])
+    const warnings: string[] = []
+    const list = readPeople(readTable(memoryWorkbook(sheets), SHEETS.people), warnings, null)
+    expect(list.map((person) => person.groupId)).toEqual([null, null, null, null, null, null])
+    expect(warnings).toEqual([])
   })
 })
 
@@ -226,10 +476,51 @@ describe('SHEETS', () => {
       'Primo giorno',
       'Impegni',
       'Proposte di impegno',
+      'Candidature',
+      'Richieste GdL',
+      'A che punto sono',
+      'Consegne',
       'Uso',
       'Impostazioni',
       'Salute',
+      'Controlli a mano',
     ])
+  })
+
+  it('le schede della porta di T10: chi si candida a un impegno e chi chiede di entrare in un GdL, e quando', () => {
+    expect(SHEETS.applications).toEqual({
+      name: 'Candidature',
+      columns: ['impegno', 'numero socio', 'quando'],
+      required: ['impegno', 'numero socio', 'quando'],
+    })
+    expect(SHEETS.joinRequests).toEqual({
+      name: 'Richieste GdL',
+      columns: ['GdL', 'numero socio', 'quando'],
+      required: ['GdL', 'numero socio', 'quando'],
+    })
+  })
+
+  it('le schede della porta per chi ha preso un impegno: le note di «A che punto sono» e le consegne', () => {
+    expect(SHEETS.progressNotes).toEqual({
+      name: 'A che punto sono',
+      columns: ['impegno', 'numero socio', 'quando', 'cosa'],
+      required: ['impegno', 'numero socio', 'quando', 'cosa'],
+    })
+    expect(SHEETS.deliveries).toEqual({
+      name: 'Consegne',
+      columns: ['impegno', 'numero socio', 'quando', 'confermata il'],
+      required: ['impegno', 'numero socio', 'quando', 'confermata il'],
+    })
+  })
+
+  it('«chiuso il» in «Impegni» e «richieste» in «Uso» le crea la preparazione, ma il giro non le chiede', () => {
+    expect(SHEETS.commitments.columns.at(-1)).toBe('chiuso il')
+    expect(SHEETS.commitments.required).not.toContain('chiuso il')
+    expect(SHEETS.commitments.required).toEqual(
+      SHEETS.commitments.columns.filter((column) => !['note', 'chiuso il'].includes(column)),
+    )
+    expect(SHEETS.usage.columns).toEqual(['mese', 'area', 'persone distinte', 'su quante', 'richieste'])
+    expect(SHEETS.usage.required).toEqual(['mese', 'area', 'persone distinte', 'su quante'])
   })
 })
 
@@ -635,6 +926,33 @@ describe('le schede del sito (T7)', () => {
     expect(warnings).toEqual(['«GdL», riga 4: il «link della chat» non è un link https che si apre: non esce.'])
   })
 
+  it('un id con spazi o più lungo di 40 caratteri lo dice: «Voglio partecipare» non lo accetterebbe', () => {
+    const warnings: string[] = []
+    const long = 'G'.repeat(41)
+    const read = readGroups(
+      table(SHEETS.groups, [
+        { id: 'GDL orti', nome: 'Orti' },
+        { id: long, nome: 'Lungo' },
+        { id: 'G'.repeat(40), nome: 'Quaranta' },
+      ]),
+      warnings,
+    )
+    expect(read.map((group) => group.id)).toEqual(['GDL orti', long, 'G'.repeat(40)])
+    expect(warnings).toEqual([
+      '«GdL», riga 2: l’id «GDL orti» ha degli spazi o più di 40 caratteri: «Voglio partecipare» non c’è, la pagina ' +
+        'del gruppo dice di scrivere alla segreteria. Va cambiato qui e in ogni scheda che lo usa.',
+      `«GdL», riga 3: l’id «${long}» ha degli spazi o più di 40 caratteri: «Voglio partecipare» non c’è, la pagina ` +
+        'del gruppo dice di scrivere alla segreteria. Va cambiato qui e in ogni scheda che lo usa.',
+    ])
+    expect([' GDL', 'GDL-orti', 'G'.repeat(40), 'G'.repeat(41), 'a\tb'].map(isJoinGroupId)).toEqual([
+      false,
+      true,
+      true,
+      false,
+      false,
+    ])
+  })
+
   it('una scheda «GdL» senza «chat aperta ai soci» tiene chiuse le chat, e lo dice', () => {
     const warnings: string[] = []
     const workbook = memoryWorkbook({
@@ -651,7 +969,7 @@ describe('le schede del sito (T7)', () => {
     const read = (rows: Record<string, unknown>[], warnings: string[] = []) =>
       readReferents(table(SHEETS.referents, rows), romeDate, warnings, groups)
 
-    it('legge GdL (id o nome), nome, ruolo e consenso; la mail per la Riservata no', () => {
+    it('legge GdL (id o nome), nome, ruolo e consenso; della mail per la Riservata solo se c’è', () => {
       const referents = read([
         {
           GdL: 'Orti e Suoli',
@@ -664,10 +982,43 @@ describe('le schede del sito (T7)', () => {
         { GdL: 'GDL-semi', 'nome da mostrare': 'Teo Finto', ruolo: 'co-referente', 'consenso dal': '' },
       ])
       expect(referents).toEqual([
-        { groupId: 'GDL-orti', name: 'Lia Prova', role: 'referente', consentSince: '2026-10-01' },
-        { groupId: 'GDL-semi', name: 'Teo Finto', role: 'co-referente', consentSince: null },
+        { groupId: 'GDL-orti', name: 'Lia Prova', role: 'referente', consentSince: '2026-10-01', hasMail: true },
+        { groupId: 'GDL-semi', name: 'Teo Finto', role: 'co-referente', consentSince: null, hasMail: false },
       ])
       expect(JSON.stringify(referents)).not.toContain('example.org')
+    })
+
+    it('la mail per la Riservata conta solo se è una mail sola, scritta nuda', () => {
+      const mails = [
+        ['lia.prova@example.org', true],
+        ['  lia.prova@example.org ', true],
+        ['', false],
+        ['Lia Prova', false],
+        ['Lia <lia.prova@example.org>', false],
+        ['mailto:lia.prova@example.org', false],
+        ['lia.prova@example.org, teo@example.org', false],
+        ['lia@@example.org', false],
+      ] as const
+      const warnings: string[] = []
+      const referents = read(
+        mails.map(([mail]) => ({
+          GdL: 'GDL-orti',
+          'nome da mostrare': 'X',
+          ruolo: 'referente',
+          'consenso dal': '',
+          'mail per la Riservata': mail,
+        })),
+        warnings,
+      )
+      expect(referents.map((referent) => referent.hasMail)).toEqual(mails.map(([, has]) => has))
+      expect(JSON.stringify(referents)).not.toContain('example.org')
+      // Una mail scritta male si dice, senza l'indirizzo; una cella vuota no.
+      expect(warnings).toHaveLength(5)
+      expect(warnings[0]).toBe(
+        '«Referenti», riga 5: la «mail per la Riservata» non è una mail sola, scritta nuda: «Voglio partecipare» non ' +
+          'arriva a questo referente.',
+      )
+      expect(warnings.join(' ')).not.toContain('example.org')
     })
 
     it('un ruolo che porta un nome esce come «referente», con l’avviso', () => {
@@ -713,7 +1064,9 @@ describe('le schede del sito (T7)', () => {
         ],
         warnings,
       )
-      expect(referents).toEqual([{ groupId: 'GDL-orti', name: 'B', role: 'referente', consentSince: null }])
+      expect(referents).toEqual([
+        { groupId: 'GDL-orti', name: 'B', role: 'referente', consentSince: null, hasMail: false },
+      ])
       expect(warnings).toHaveLength(2)
       expect(warnings[1]).toContain('il nome non esce')
     })
@@ -858,5 +1211,36 @@ describe('le schede del sito (T7)', () => {
     const warnings: string[] = []
     expect(settings('mailto:segreteria@example.org', warnings)).toBeNull()
     expect(warnings).toHaveLength(1)
+  })
+})
+
+describe('referentEmails', () => {
+  const groups = [
+    { id: 'GDL-orti', name: 'Orti e Suoli' },
+    { id: 'GDL-semi', name: 'Semi' },
+  ]
+  const book = (...rows: unknown[][]) =>
+    memoryWorkbook({ [SHEETS.referents.name]: [[...SHEETS.referents.columns], ...rows] })
+
+  it('per GdL, dall’id o dal nome; una mail sola e nuda; la stessa mail una volta, come è scritta la prima', () => {
+    const emails = referentEmails(
+      book(
+        ['GDL-orti', '', 'Lia', 'referente', '', 'Lia@Example.org'],
+        ['Orti e Suoli', '', 'Lia', 'referente', '', 'lia@example.org'],
+        ['GDL-orti', '', 'Ivo', 'referente', '', 'Ivo <ivo@example.org>'],
+        ['Semi', '', 'Teo', 'referente', '', 'teo@example.org'],
+        ['GdL che non c’è', '', 'Ugo', 'referente', '', 'ugo@example.org'],
+        ['GDL-semi', '', 'Ada', 'referente', '', ''],
+      ),
+      groups,
+    )
+    expect([...emails]).toEqual([
+      ['GDL-orti', ['Lia@Example.org']],
+      ['GDL-semi', ['teo@example.org']],
+    ])
+  })
+
+  it('senza la scheda, nessuna', () => {
+    expect(referentEmails(memoryWorkbook({}), groups).size).toBe(0)
   })
 })

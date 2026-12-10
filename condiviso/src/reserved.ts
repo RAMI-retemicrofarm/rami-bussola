@@ -89,11 +89,17 @@ export type ReservedBudget = {
   lines: BudgetLine[]
 }
 
+/** La pagina della segreteria è la web app del motore: un indirizzo di Apps Script. */
+export const isOfficePageUrl = (value: unknown): value is string =>
+  typeof value === 'string' && /^https:\/\/script\.google\.com\/[\w./-]+$/.test(value)
+
 export type ReservedSnapshot = {
   version: 1
   /** ISO 8601, in UTC: quando il contenuto è cambiato l'ultima volta. */
   publishedAt: string
   staleDays: number
+  /** Da T9: la pagina della segreteria, per il tasto «Segreteria» di Io; null finché il motore non la sa. */
+  officePageUrl: string | null
   groups: ReservedGroup[]
   projects: ReservedProject[]
   people: ReservedPerson[]
@@ -254,6 +260,7 @@ export function parseReservedSnapshot(value: unknown): ReservedSnapshot | null {
     version: 1,
     publishedAt,
     staleDays,
+    officePageUrl: isOfficePageUrl(value.officePageUrl) ? value.officePageUrl : null,
     groups,
     projects,
     people,

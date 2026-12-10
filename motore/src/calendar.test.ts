@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   CALENDAR_NAME,
+  calendarHealth,
   calendarPlan,
   eventTitle,
   REMINDER_DAYS,
@@ -9,6 +10,7 @@ import {
   type DeadlineCalendar,
 } from './calendar.ts'
 import type { DeadlineRow } from './content.ts'
+import { HEALTH } from './cycle.ts'
 
 const deadline = (fields: Partial<DeadlineRow> & { id: string }): DeadlineRow => ({
   what: `Scadenza ${fields.id}`,
@@ -73,5 +75,40 @@ describe('syncDeadlineCalendar', () => {
     ])
     expect(CALENDAR_NAME).toBe('Scadenze RAMI')
     expect(REMINDER_DAYS).toBe(7)
+  })
+})
+
+describe('calendarHealth', () => {
+  it('allineato senza cambi: a posto, e «ultimo aggiornamento» resta quello di prima', () => {
+    expect(calendarHealth({ created: 0, updated: 0, removed: 0 })).toEqual({
+      piece: HEALTH.calendar,
+      status: 'a posto',
+      note: 'Uguale alla scheda «Scadenze».',
+      updated: false,
+    })
+  })
+
+  it.each([
+    { created: 2, updated: 1, removed: 0, note: 'Allineato alla scheda «Scadenze»: creati 2, aggiornati 1, tolti 0.' },
+    { created: 0, updated: 0, removed: 3, note: 'Allineato alla scheda «Scadenze»: creati 0, aggiornati 0, tolti 3.' },
+  ])('allineato con dei cambi: $note', ({ note, ...counts }) => {
+    expect(calendarHealth(counts)).toEqual({ piece: HEALTH.calendar, status: 'a posto', note, updated: true })
+  })
+
+  it('non allineato: da guardare, col perché in breve, e senza «ultimo aggiornamento»', () => {
+    const row = calendarHealth({ error: 'Service invoked too many times' })
+    expect(row).toEqual({
+      piece: HEALTH.calendar,
+      status: 'da guardare',
+      note: 'Non allineato alla scheda «Scadenze»: Service invoked too many times. Riprovo la notte dopo.',
+    })
+    expect(calendarHealth({ error: 'x'.repeat(900) }).note.length).toBeLessThan(300)
+  })
+
+  // Il collaudo del 26/11: un errore di Google che finisce col punto dava «…calendar.. Riprovo».
+  it('un errore che finisce col punto non lascia due punti di fila', () => {
+    expect(calendarHealth({ error: 'Impossibile trovare il calendario.  ' }).note).toBe(
+      'Non allineato alla scheda «Scadenze»: Impossibile trovare il calendario. Riprovo la notte dopo.',
+    )
   })
 })

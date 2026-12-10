@@ -1,10 +1,11 @@
 // L'istantanea del sito (`v1/sito.json`): ciò che si può mostrare a ogni socio. I GdL coi referenti (il nome solo
 // col consenso), gli incontri visibili ai soci dei prossimi 60 giorni, i link con chi li può aprire, le scadenze
-// visibili ai soci e i passi del primo giorno; da T6 gli impegni ratificati, senza nomi. Niente mail, niente telefoni, niente nomi senza consenso: lo controlla
+// visibili ai soci e i passi del primo giorno; da T6 gli impegni ratificati, senza nomi; da T9 i cantieri aperti,
+// senza il Modulo per aggiornarli. Niente mail, niente telefoni, niente nomi senza consenso: lo controlla
 // la lista ammessa del motore, e qui la vetrina rilegge la forma di ciò che arriva da KV.
 import { parseSiteCommitment, type SiteCommitment } from './commitments.ts'
 import { isDeadlineKind, type DeadlineKind } from './deadlines.ts'
-import { daysBetween, isCalendarDate, type CalendarDate } from './projects.ts'
+import { daysBetween, isCalendarDate, isStage, type CalendarDate, type WorkStage } from './projects.ts'
 
 export const SITE_KEY = 'v1/sito.json'
 
@@ -19,6 +20,11 @@ export type SiteGroup = {
   whereWhen: string
   /** La chat del gruppo, solo se è aperta ai soci; altrimenti si passa dalla segreteria. */
   chatUrl: string | null
+  /**
+   * Da T10: se almeno un referente del GdL ha una mail in «Referenti», a cui la porta manda «Voglio partecipare». Mai
+   * l'indirizzo. Un valore che non è un sì o un no vale no: il tasto non manda niente a nessuno.
+   */
+  hasReferentMail: boolean
   referents: Referent[]
 }
 
@@ -40,9 +46,38 @@ export type SiteDeadline = { id: string; what: string; kind: DeadlineKind; dueOn
 
 export type FirstDayStep = { title: string; text: string; url: string | null }
 
+/** Un cantiere aperto, come lo vedono i soci: senza il Modulo per aggiornarlo, che sta solo nella Riservata. */
+export type SiteProject = {
+  id: string
+  groupId: string
+  title: string
+  stage: WorkStage
+  lastNews: string
+  nextStep: string
+  dueOn: CalendarDate | null
+  /** Lo scrive il motore alla risposta valida del Modulo. */
+  updatedOn: CalendarDate | null
+  /** Vuoto se il cantiere non chiede aiuto. */
+  helpWanted: string
+}
+
+/** Come si paga la quota, per «La tua quota non risulta» e Io: dalle Impostazioni della segreteria. */
+export type SiteDues = {
+  /** In euro. */
+  amount: number
+  /** Senza spazi, in maiuscolo. */
+  iban: string
+}
+
+/** Un IBAN scritto di seguito: due lettere, due cifre di controllo, poi il conto. */
+export const isIban = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(value)
+
 export type SiteSnapshot = {
   version: 1
   publishedAt: string
+  /** Da T9: dopo quanti giorni senza aggiornamenti un cantiere è «fermo», dalle Impostazioni come nella Riservata. */
+  staleDays: number
   /** Dove si scrive alla segreteria, quando la chat del gruppo non è aperta ai soci. */
   officeUrl: string | null
   groups: SiteGroup[]
@@ -52,6 +87,10 @@ export type SiteSnapshot = {
   firstDay: FirstDayStep[]
   /** Da T6: solo i ratificati; chi l'ha preso è un numero socio, e la cifra c'è solo se «si vede ai soci». */
   commitments: SiteCommitment[]
+  /** Da T9: i cantieri aperti, per chi entra dall'indirizzo dei soci. */
+  projects: SiteProject[]
+  /** Da T9; null finché le Impostazioni della segreteria non hanno l'IBAN. */
+  dues: SiteDues | null
 }
 
 /** Gli incontri dei prossimi 60 giorni. */
@@ -137,6 +176,7 @@ const isObject = (value: unknown): value is Fields => typeof value === 'object' 
 const isText = (value: unknown): value is string => typeof value === 'string'
 const isId = (value: unknown): value is string => typeof value === 'string' && value.length > 0
 const linkOrNull = (value: unknown) => (isLinkUrl(value) ? value : null)
+const dateOrNull = (value: unknown) => (isCalendarDate(value) ? value : null)
 
 function parseReferent(value: unknown): Referent | null {
   if (!isObject(value) || !isText(value.role)) return null
@@ -161,6 +201,7 @@ function parseGroup(value: unknown): SiteGroup | null {
     howToJoin,
     whereWhen,
     chatUrl: linkOrNull(value.chatUrl),
+    hasReferentMail: value.hasReferentMail === true,
     referents,
   }
 }
@@ -191,9 +232,37 @@ function parseStep(value: unknown): FirstDayStep | null {
   return { title: value.title, text: value.text, url: linkOrNull(value.url) }
 }
 
+/** Solo i campi di un cantiere dei soci: un Modulo arrivato per sbaglio non si legge; un cantiere chiuso non passa. */
+function parseProject(value: unknown): SiteProject | null {
+  if (!isObject(value) || !isId(value.id) || !isId(value.groupId) || !isText(value.title)) return null
+  if (!isStage(value.stage) || value.stage === 'closed') return null
+  const { lastNews, nextStep, helpWanted } = value
+  if (!isText(lastNews) || !isText(nextStep) || !isText(helpWanted)) return null
+  return {
+    id: value.id,
+    groupId: value.groupId,
+    title: value.title,
+    stage: value.stage,
+    lastNews,
+    nextStep,
+    dueOn: dateOrNull(value.dueOn),
+    updatedOn: dateOrNull(value.updatedOn),
+    helpWanted,
+  }
+}
+
+function parseDues(value: unknown): SiteDues | null {
+  if (!isObject(value) || !isIban(value.iban)) return null
+  const { amount } = value
+  return typeof amount === 'number' && amount > 0 ? { amount, iban: value.iban } : null
+}
+
+/** I giorni per «fermo» quando l'istantanea non li porta: gli stessi del modello delle Impostazioni. */
+const DEFAULT_STALE_DAYS = 30
+
 export function parseSiteSnapshot(value: unknown): SiteSnapshot | null {
   if (!isObject(value) || value.version !== 1) return null
-  const { publishedAt } = value
+  const { publishedAt, staleDays } = value
   if (!isText(publishedAt) || Number.isNaN(Date.parse(publishedAt))) return null
   const groups = parseList(value.groups, parseGroup)
   const meetings = parseList(value.meetings, parseMeeting)
@@ -202,10 +271,15 @@ export function parseSiteSnapshot(value: unknown): SiteSnapshot | null {
   const firstDay = parseList(value.firstDay, parseStep)
   // Un'istantanea di prima di T6 non ha gli impegni: si legge senza.
   const commitments = value.commitments === undefined ? [] : parseList(value.commitments, parseSiteCommitment)
-  if (!groups || !meetings || !links || !deadlines || !firstDay || !commitments) return null
+  // Un'istantanea di prima di T9 non ha i cantieri: si legge senza.
+  const projects = value.projects === undefined ? [] : parseList(value.projects, parseProject)
+  if (!groups || !meetings || !links || !deadlines || !firstDay || !commitments || !projects) return null
   return {
     version: 1,
     publishedAt,
+    // La vetrina può uscire prima del motore nuovo: un'istantanea di prima non ha i giorni, e non si rifiuta.
+    staleDays:
+      typeof staleDays === 'number' && Number.isInteger(staleDays) && staleDays >= 1 ? staleDays : DEFAULT_STALE_DAYS,
     officeUrl: linkOrNull(value.officeUrl),
     groups,
     meetings,
@@ -213,5 +287,7 @@ export function parseSiteSnapshot(value: unknown): SiteSnapshot | null {
     deadlines,
     firstDay,
     commitments,
+    projects,
+    dues: parseDues(value.dues),
   }
 }

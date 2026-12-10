@@ -44,10 +44,34 @@ export const DEMO_OFFICE = {
 
 export const DEMO_INSTRUCTIONS_URL = 'https://docs.google.com/document/d/demo-istruzioni/edit'
 
+/** L'IBAN delle prove, quello degli esempi: nel Foglio è scritto a gruppi di quattro, sul sito esce di seguito. */
+export const DEMO_IBAN = 'IT60 X054 2811 1010 0000 0123 456'
+
+/**
+ * I link personali inventati delle prove nel browser della vetrina (T9), con la chiave in chiaro: nel Foglio e in KV
+ * va solo l'impronta, ma la prova deve aprire `/entra#t=<chiave>`. I soci sono inventati, fuori dai venti del Foglio
+ * soci di prova; il 34 è anche il rappresentante di GDL-orti fra le Persone della Riservata (demo.ts). Le due
+ * istantanee le scrive `seedValues` (scripts/demo-kv.ts), con le date contate dal giorno del seed, e solo nel KV
+ * locale: queste chiavi stanno in un repo pubblico.
+ */
+export const DEMO_LINKS = {
+  /** Entra: in regola. */
+  member: { key: 'a'.repeat(30) + '01', memberNumber: '101' },
+  /** Entra: da socio, anche se è rappresentante. */
+  rep: { key: 'a'.repeat(30) + '02', memberNumber: '34' },
+  /** Da rinnovare: entra ancora 30 giorni. */
+  renewing: { key: 'a'.repeat(30) + '03', memberNumber: '102' },
+  /** Il link è valido, ma il socio è fuori dall'elenco degli ingressi: «La tua quota non risulta». */
+  lapsed: { key: 'a'.repeat(30) + '04', memberNumber: '103' },
+  /** Ritirato: non è fra le impronte. */
+  retired: { key: 'a'.repeat(30) + '05', memberNumber: '101' },
+} as const
+
 const row = (columns: readonly string[], values: Record<string, unknown>) => columns.map((name) => values[name] ?? '')
 
 export function demoSociSheets(): Record<string, unknown[][]> {
-  const { members, payments, access, accessLog, bank, privacyLog, settings } = SOCI_SHEETS
+  const { members, payments, access, accessLog, bank, privacyLog, settings, links, dispatch, doorRefusals } =
+    SOCI_SHEETS
   const member = (
     numero: number,
     cognome: string,
@@ -199,9 +223,15 @@ export function demoSociSheets(): Record<string, unknown[][]> {
           ? DEMO_INSTRUCTIONS_URL
           : voce === OFFICE_SETTINGS.reader.voce
             ? DEMO_EMAILS.keeper
-            : partenza,
+            : voce === OFFICE_SETTINGS.iban.voce
+              ? DEMO_IBAN
+              : partenza,
         voce === OFFICE_SETTINGS.reader.voce ? 'chi cura la Bussola' : '',
       ]),
     ],
+    // Da T9: nessun link ancora mandato, nessun invio.
+    [links.name]: [[...links.columns]],
+    [dispatch.name]: [[...dispatch.columns]],
+    [doorRefusals.name]: [[...doorRefusals.columns]],
   }
 }

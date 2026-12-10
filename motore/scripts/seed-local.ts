@@ -21,7 +21,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readSeedPeople, seedValues } from './demo-kv.ts'
+import { readSeedPeople, seedValues, withoutDemoEntrance } from './demo-kv.ts'
 
 /** Se la cartella del file la segue git: questo progetto, la radice della Bottega o un altro repo. */
 function insideGit(path: string): boolean {
@@ -43,7 +43,11 @@ if (remote && !peopleFile)
 // Il file sta fuori da ogni repo, perché le mail non finiscano in un commit.
 if (peopleFile && insideGit(peopleFile))
   throw new Error('Il file delle persone sta in una cartella seguita da git: va tenuto fuori, per esempio in $HOME.')
-const values = seedValues(new Date(), peopleFile ? readSeedPeople(readFileSync(peopleFile, 'utf8')) : undefined)
+const seeded = seedValues(new Date(), peopleFile ? readSeedPeople(readFileSync(peopleFile, 'utf8')) : undefined)
+// Da T9: nel KV vero i link inventati non vanno, perché le loro chiavi sono pubbliche. L'elenco degli ingressi e le
+// impronte dei link lì li scrive solo il motore, dal Foglio soci. E nemmeno la pagina finta della segreteria, che
+// serve solo alle prove nel browser.
+const values = remote ? withoutDemoEntrance(seeded) : seeded
 
 // I valori passano da un file: l'istantanea è troppo lunga per una riga di comando comoda.
 const folder = mkdtempSync(join(tmpdir(), 'bussola-kv-'))

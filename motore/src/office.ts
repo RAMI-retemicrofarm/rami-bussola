@@ -1,9 +1,11 @@
 // La pagina della segreteria, lato motore (ADR 0002, flusso D): chi entra, la vista di Soci, «Oggi» e Pagamenti,
 // l'anteprima, la registrazione di un pagamento, l'annullamento, il cambio d'anno, la conferma del tesoriere, i
 // contanti ricevuti, l'abbinamento a un socio, l'estratto conto e «Non è una quota», «Fatta» sulle scadenze e il libro
-// soci nel Drive. Le regole delle quote stanno in `dues` (condiviso). Tutto entra come parametro, così si prova in
-// Node; in Apps Script le giunture le fa google.ts. KV c'è solo per i numeri dei soci della Riservata, dopo ogni
-// registrazione: se non risponde, la registrazione resta e «Oggi» lo dice finché la pubblicazione non riesce.
+// soci nel Drive. Da T9 anche i link personali dalla scheda del socio: «Manda il link», «Copia il messaggio per
+// WhatsApp» e «Ritira i link». Le regole delle quote stanno in `dues` (condiviso). Tutto entra come parametro, così si
+// prova in Node; in Apps Script le giunture le fa google.ts. KV c'è per i numeri dei soci della Riservata, dopo ogni
+// registrazione, e da T9 per chi entra (l'elenco degli ingressi e le impronte dei link), dopo ogni azione che lo
+// cambia: se non risponde, la registrazione resta, «Oggi» lo dice per i numeri e il giro dei 10 minuti riprova.
 import {
   countsTowardsDues,
   findPossibleDuplicate,
@@ -17,35 +19,51 @@ import {
   renewalsLabel,
   validYearFor,
   daysBetween,
+  entryUntil,
   type CalendarDate,
   type PaymentStatus,
 } from '@bussola/condiviso'
 import { recentAccessChanges } from './access-log.ts'
 import { markDeadlineDone, readOfficeDeadlines, type OfficeDeadline } from './agenda.ts'
 import { parseBankText } from './bank.ts'
-import { countToWrite } from './commitments.ts'
+import { bounceView, readBounceReport } from './bounces.ts'
+import { cleanupView, readCleanupState } from './cleanup.ts'
+import { countToWrite, readCommitments } from './commitments.ts'
 import {
   columnOf,
   ContentError,
   readAmount,
+  readDeadlines,
   readTable,
   rowValues,
   SHEETS,
   text,
+  type SheetSpec,
+  type Table,
   type ToCalendarDate,
   type Workbook,
 } from './content.ts'
 import type { KvStore } from './kv.ts'
+import { linkMail, whatsAppLinkText } from './link-messages.ts'
+import { countMail, LINK_MAIL_MIN_QUOTA } from './mail-count.ts'
+import { createLinks, publishEntrance, readLinks, retireLinks } from './member-links.ts'
 import {
+  ANSWER_BUTTONS,
+  DISPATCH_CHANNEL_WORDS,
   memberCell,
   paymentMethodCell,
   paymentStatusCell,
   readAccess,
+  readAnswers,
   readBankLines,
+  readChannels,
+  readDispatch,
   readMembers,
   readOfficeSettings,
   readPayments,
+  siteDues,
   SOCI_SHEETS,
+  type DispatchRow,
   type AccessRow,
   type MemberRow,
   type OfficeSettings,
@@ -60,6 +78,7 @@ import {
 import type {
   AssignMemberInput,
   CancelInput,
+  CommitmentPerson,
   ChangeResult,
   ChangeYearInput,
   DeadlineDoneInput,
@@ -69,8 +88,13 @@ import type {
   ImportResult,
   InvalidField,
   MailOutcome,
+  MemberLinkInput,
+  NoAccess,
   OfficeDashboard,
   OfficeMember,
+  OfficeMessages,
+  OfficeSending,
+  OfficeWrite,
   OfficeOpenResult,
   OfficePayment,
   OfficeView,
@@ -81,7 +105,40 @@ import type {
   RecordResult,
   SaveRegisterInput,
   SetAsideLine,
+  TakenCommitment,
+  WhatsAppLinkResult,
+  WriteDraft,
+  WritePreviewResult,
+  WriteRecipient,
+  WriteSendInput,
+  WriteSendResult,
 } from './office-api.ts'
+import { DRAFTS } from './outbox-texts.ts'
+import {
+  audienceOf,
+  BODY_MAX,
+  CYCLE_LOT_MS,
+  dispatchCells,
+  dispatchRef,
+  FIRST_LOT_MS,
+  mailFor,
+  markedOnWhatsApp,
+  MIN_MAIL_QUOTA,
+  NOTICE_DAYS,
+  placeholderProblem,
+  readJob,
+  recentSends,
+  remainingOf,
+  runLot,
+  saveJob,
+  SEND_KINDS,
+  sentNumbers,
+  openingLinks,
+  SUBJECT_MAX,
+  whatsAppText,
+  type LotDeps,
+  type SendJob,
+} from './outbox.ts'
 import type { PublishState } from './publish.ts'
 import { euro, italianDate, receiptMail, type Mail } from './receipt.ts'
 import {
@@ -120,6 +177,21 @@ export type OfficeDeps = {
   sha256Hex: (text: string) => string
   /** Il Drive, per «Salva nel Drive»; null se non c'è. */
   registerStore: RegisterStore | null
+  /**
+   * Da T9: un'estrazione casuale per la chiave di un link personale, un UUID senza trattini (122 bit). Senza, i link
+   * non si creano.
+   */
+  randomKey?: () => string
+  /** Da T9: le mail che Google lascia ancora mandare oggi. Senza, «Manda il link» non lo controlla. */
+  remainingMailQuota?: () => number
+  /** Da T5: l'apertura si sceglie in «Scrivi ai soci» solo se il titolare l'ha accesa (T11a). Senza, no. */
+  openingEnabled?: boolean
+  /** Da T8: la pulizia toglie davvero solo se il titolare l'ha accesa. Senza, conta e basta. */
+  cleanupEnabled?: boolean
+  /** Da T5: l'ora vera, letta a ogni mail di un lotto. Senza, vale `now`. */
+  clock?: () => Date
+  /** Da T5: il registro delle esecuzioni, per ciò che il lotto deve far guardare. Senza, non si scrive. */
+  log?: (line: string) => void
 }
 
 type Sheet = {
@@ -227,12 +299,74 @@ function readHealth(deps: OfficeDeps, content: Workbook): HealthLine[] {
   }))
 }
 
+/** Il Foglio che legge ogni scheda una volta sola: il conto e gli impegni presi leggono la stessa «Impegni». */
+function readingOnce(workbook: Workbook): Workbook {
+  const read = new Map<string, unknown[][] | null>()
+  return {
+    ...workbook,
+    values: (sheet) => {
+      if (!read.has(sheet)) read.set(sheet, workbook.values(sheet))
+      return read.get(sheet) ?? null
+    },
+  }
+}
+
+/** Gli stati di un impegno che ha un incaricato: preso, in corso, consegnato. */
+const TAKEN_STATUSES: readonly string[] = ['taken', 'ongoing', 'delivered']
+
 /**
- * Le scadenze, «Salute» e, da T6, gli impegni da scrivere dal Foglio contenuti; se non c'è o non si legge,
- * `contentProblem` lo dice.
+ * «Impegni presi» di «Oggi» (T10): i ratificati presi, in corso o consegnati, con nome e cognome dell'incaricato e del
+ * sostituto da «Soci», perché la segreteria veda se ha scritto il numero giusto. Il nome sta solo qui: le istantanee
+ * portano il GdL o il ruolo. Senza la scheda, o se non si legge, vuoto: lo dice già «Impegni da scrivere».
+ */
+function readTakenCommitments(
+  content: Workbook,
+  members: readonly MemberRow[],
+  toCalendarDate: ToCalendarDate,
+  today: CalendarDate,
+): TakenCommitment[] {
+  if (!content.values(SHEETS.commitments.name)) return []
+  let table: Table
+  try {
+    table = readTable(content, SHEETS.commitments)
+  } catch (error) {
+    if (error instanceof ContentError) return []
+    throw error
+  }
+  // Gli avvisi della scheda li dà la Riservata; qui servono solo gli stati e i numeri.
+  const rows = readCommitments(table, {
+    toCalendarDate,
+    warnings: [],
+    groups: [],
+    projects: [],
+    memberNumbers: [],
+    feeVisibleDefault: false,
+    today,
+  })
+  const cells = new Map(table.rows.map((row) => [row.index, row]))
+  // La cella piena senza un numero (un nome, di solito) non è vuota: si dice diversamente.
+  const person = (number: string | null, index: number, column: string): CommitmentPerson | null => {
+    if (!number) return text(cells.get(index)?.get(column)) ? { number: '', name: '', leftOn: '' } : null
+    const member = members.find((candidate) => candidate.number === number)
+    return { number, name: fullName(member), leftOn: member?.leftOn ?? '' }
+  }
+  return rows
+    .filter((commitment) => TAKEN_STATUSES.includes(commitment.status) && commitment.ratifiedOn)
+    .map((commitment) => ({
+      id: commitment.id,
+      title: commitment.title,
+      assignee: person(commitment.assigneeNumber, commitment.index, 'incaricato (numero socio)'),
+      substitute: person(commitment.substituteNumber, commitment.index, 'sostituto (numero socio)'),
+    }))
+}
+
+/**
+ * Le scadenze, «Salute» e, da T6, gli impegni da scrivere dal Foglio contenuti, da T10 anche gli impegni presi; se non
+ * c'è o non si legge, `contentProblem` lo dice.
  */
 function readContent(
   deps: OfficeDeps,
+  members: readonly MemberRow[],
   today: CalendarDate,
 ): {
   deadlines: OfficeDeadline[]
@@ -240,11 +374,12 @@ function readContent(
   warnings: string[]
   contentProblem: string
   commitmentsToWrite: number | null
+  commitmentsTaken: TakenCommitment[]
 } {
-  const none = { deadlines: [], health: [], warnings: [], commitmentsToWrite: null }
+  const none = { deadlines: [], health: [], warnings: [], commitmentsToWrite: null, commitmentsTaken: [] }
   if (!deps.content) return { ...none, contentProblem: 'Il Foglio contenuti non è collegato.' }
   try {
-    const content = deps.content()
+    const content = readingOnce(deps.content())
     const { deadlines, warnings } = readOfficeDeadlines(content, deps.toCalendarDate, today)
     const toWrite = countToWrite(content, deps.toCalendarDate, today)
     if (toWrite.problem) warnings.push(toWrite.problem)
@@ -254,6 +389,7 @@ function readContent(
       warnings,
       contentProblem: '',
       commitmentsToWrite: toWrite.count,
+      commitmentsTaken: readTakenCommitments(content, members, deps.toCalendarDate, today),
     }
   } catch (error) {
     return { ...none, contentProblem: `Il Foglio contenuti non si legge: ${errorText(error)}` }
@@ -301,10 +437,17 @@ function buildDashboard(deps: OfficeDeps, sheet: Sheet, row: AccessRow, today: C
       `${same}, importo diverso: «${SOCI_SHEETS.bank.name}», riga ${line.index + 1} (${euro(line.amount ?? 0)} €) e ${paymentIds.join(', ')} (${euro(registered)} €).${notDues}`,
     )
   }
-  const { deadlines, health, warnings, contentProblem, commitmentsToWrite } = readContent(deps, today)
+  const { deadlines, health, warnings, contentProblem, commitmentsToWrite, commitmentsTaken } = readContent(
+    deps,
+    sheet.members,
+    today,
+  )
   toCheck.push(...warnings)
   for (const deadline of deadlines)
     if (!deadline.ownerRole.trim()) toCheck.push(`La scadenza «${deadline.what}» non ha nessuno che la segua.`)
+  // Le righe che la pulizia del mese ha lasciato perché la data manca o non torna (T8).
+  const cleanup = readCleanupState(deps.state)
+  toCheck.push(...(cleanup?.kept ?? []))
   // Un account condiviso è voluto, ma «Conferma» confronta solo i nomi: chi non registra (e quindi manda i suoi
   // pagamenti in attesa) può cambiare «Chi sei?» in chi conferma. Lo dice al segretario, che cura «Accessi», e
   // sparisce quando la configurazione cambia.
@@ -366,9 +509,11 @@ function buildDashboard(deps: OfficeDeps, sheet: Sheet, row: AccessRow, today: C
     toCheck,
     health,
     register: readRegisterState(deps.state),
+    cleanup: cleanupView(cleanup, deps.cleanupEnabled ?? false),
     publication: readMembersPublication(deps.state),
     contentProblem,
     commitmentsToWrite,
+    commitmentsTaken,
     access: sharing
       ? {
           accessChanges: recentAccessChanges(
@@ -381,6 +526,8 @@ function buildDashboard(deps: OfficeDeps, sheet: Sheet, row: AccessRow, today: C
           sharing: sharing.findings,
         }
       : null,
+    // Il riassunto del controllo di ogni ora, coi soci di adesso: senza aprire Gmail (bounces.ts).
+    bounced: bounceView(readBounceReport(deps.state), sheet.members, deps),
   }
 }
 
@@ -416,6 +563,9 @@ function buildView(deps: OfficeDeps, sheet: Sheet, row: AccessRow, names: string
     counts: memberCounts(members.map((member) => member.status)),
     members,
     dashboard: buildDashboard(deps, sheet, row, today),
+    write: writeView(deps, sheet, today),
+    sending: sendingView(deps, sheet),
+    messages: messagesView(deps),
   }
 }
 
@@ -439,6 +589,52 @@ function publishNumbers(deps: OfficeDeps, sheet: Sheet): void {
     )
   } catch {
     // Lo stato della pubblicazione l'ha già scritto publishMembersSnapshot, quando poteva.
+  }
+}
+
+/** Una scheda nata con T9: in un Foglio di prima manca finché non si rilancia setupSoci. */
+function laterTable(deps: OfficeDeps, spec: SheetSpec): Table {
+  if (!deps.workbook.values(spec.name))
+    throw new ContentError(`Manca la scheda «${spec.name}»: la crea setupSoci, dall’editor.`)
+  return readTable(deps.workbook, spec)
+}
+
+/**
+ * Chi entra, su KV, subito dopo ogni azione che lo cambia (T9): un pagamento registrato, annullato o cambiato, un
+ * link creato, i link ritirati. Come i numeri, non ferma mai la pagina: se KV non risponde, non è configurato o la
+ * scheda dei link manca, ci pensa il giro dei 10 minuti, che scrive com'è andata in «Salute».
+ */
+function publishEntranceNow(deps: OfficeDeps, sheet: Sheet): void {
+  if (!deps.kv || !deps.workbook.values(SOCI_SHEETS.links.name)) return
+  try {
+    publishEntrance(
+      {
+        kv: deps.kv,
+        state: deps.state,
+        sha256Hex: deps.sha256Hex,
+        now: deps.now,
+        scope: deps.scope,
+        today: todayOf(deps),
+      },
+      {
+        members: sheet.members,
+        payments: sheet.payments,
+        graceUntil: sheet.settings.dues.graceUntil,
+        links: readLinks(readTable(deps.workbook, SOCI_SHEETS.links), deps.toCalendarDate),
+      },
+    )
+  } catch {
+    // Il giro dei 10 minuti rifà la stessa pubblicazione.
+  }
+}
+
+/** Manda una mail e la conta fra quelle del giorno (mail-count.ts). Se non parte lancia, e non la conta. */
+function send(deps: OfficeDeps, mail: Mail): void {
+  deps.sendMail(mail)
+  try {
+    countMail(deps.state, todayOf(deps), mail)
+  } catch {
+    // Il conto è un di più: la mail è partita.
   }
 }
 
@@ -552,7 +748,7 @@ const statusFor = (row: AccessRow): PaymentStatus => (row.canRecord ? 'recorded'
 
 /**
  * La ricevuta al socio, se il pagamento conta e il socio ha la mail. `inGoodStanding` dice lo stato dopo il
- * pagamento: una quota di un anno passato non mette in regola.
+ * pagamento: una quota di un anno passato non mette in regola. `after` è il Foglio riletto dopo il pagamento.
  */
 function sendReceipt(
   deps: OfficeDeps,
@@ -560,25 +756,73 @@ function sendReceipt(
   payment: Omit<PaymentRow, 'index'>,
   settings: OfficeSettings,
   view: OfficeView,
+  after: Sheet,
 ): MailOutcome {
   if (!member || !countsTowardsDues(payment)) return 'none'
   if (!member.email) return 'noEmail'
   const status = view.members.find((candidate) => candidate.number === member.number)?.status ?? null
-  try {
-    deps.sendMail(
-      receiptMail({
-        firstName: member.firstName,
-        email: member.email,
-        payment,
-        cashReceipt: settings.cashReceipt,
-        inGoodStanding: status === 'inGoodStanding' || status === 'paidAhead',
-      }),
-    )
-    return 'sent'
-  } catch {
-    // Il pagamento resta registrato: la pagina dice che la mail non è partita.
-    return 'failed'
+  const email = member.email
+  let outcome: MailOutcome | null = null
+  const deliver = (url?: string): boolean => {
+    try {
+      send(
+        deps,
+        receiptMail({
+          firstName: member.firstName,
+          email,
+          payment,
+          cashReceipt: settings.cashReceipt,
+          inGoodStanding: status === 'inGoodStanding' || status === 'paidAhead',
+          ...(url ? { url } : {}),
+        }),
+      )
+      outcome = 'sent'
+      return true
+    } catch {
+      // Il pagamento resta registrato: la pagina dice che la mail non è partita.
+      outcome = 'failed'
+      return false
+    }
   }
+  if (receiptLinkAllowed(deps, member, after)) {
+    try {
+      if (receiptLink(deps, member, deliver)) publishEntranceNow(deps, after)
+    } catch {
+      // Il link non si è creato: la ricevuta conta di più, e parte senza (qui sotto), se non è già partita.
+    }
+  }
+  if (outcome === null) deliver()
+  return outcome ?? 'failed'
+}
+
+/**
+ * Da T9 la ricevuta porta un link personale nuovo, quando dopo il pagamento il socio può entrare (`entryUntil`, la
+ * regola dell'elenco degli ingressi), c'è la scheda «Link personali» e c'è KV, che porta l'impronta alla vetrina.
+ */
+function receiptLinkAllowed(deps: OfficeDeps, member: MemberRow, after: Sheet): boolean {
+  if (!deps.kv || !deps.randomKey || !deps.workbook.values(SOCI_SHEETS.links.name)) return false
+  const own = after.payments.filter((candidate) => candidate.memberNumber === member.number)
+  return entryUntil(member.leftOn, own, todayOf(deps), after.settings.dues.graceUntil) !== null
+}
+
+/**
+ * Il link della ricevuta, col cuore comune: si scrive solo la riga in «Link personali». In «Invii» niente: non è un
+ * invio di tipo link, e il conto delle mail conta già la ricevuta. Restituisce vero se la ricevuta è partita col link.
+ */
+function receiptLink(deps: OfficeDeps, member: MemberRow, deliver: (url: string) => boolean): boolean {
+  const { randomKey } = deps
+  if (!randomKey) return false
+  return deps.withLock(() => {
+    const links = laterTable(deps, SOCI_SHEETS.links)
+    const urls = createLinks(
+      { workbook: deps.workbook, now: deps.now, today: todayOf(deps), sha256Hex: deps.sha256Hex, randomKey },
+      links,
+      [member.number],
+      null,
+      ([url]) => deliver(url ?? ''),
+    )
+    return urls !== null
+  })
 }
 
 export function recordPayment(deps: OfficeDeps, input: PaymentInput): RecordResult {
@@ -675,10 +919,13 @@ export function recordPayment(deps: OfficeDeps, input: PaymentInput): RecordResu
     const member = before.members.find((candidate) => candidate.number === payment.memberNumber)
     const after = load(deps)
     // I numeri su KV prima della vista, che dice se la pubblicazione è riuscita.
-    if (outcome.kind === 'new') publishNumbers(deps, after)
+    if (outcome.kind === 'new') {
+      publishNumbers(deps, after)
+      publishEntranceNow(deps, after)
+    }
     const view = buildView(deps, after, found.row, found.names)
     const status = view.members.find((candidate) => candidate.number === payment.memberNumber)?.status ?? null
-    const mail = outcome.kind === 'new' ? sendReceipt(deps, member, payment, outcome.settings, view) : 'none'
+    const mail = outcome.kind === 'new' ? sendReceipt(deps, member, payment, outcome.settings, view, after) : 'none'
     return {
       kind: 'recorded',
       payment: officePayment(payment),
@@ -726,7 +973,8 @@ const ANYONE: Rules = { allowed: () => '', needsReason: false }
 
 /**
  * Un cambio su un pagamento che c'è e non è annullato: i controlli di chi può, il lucchetto, le celle, la vista rifatta,
- * la ricevuta se il cambio la vuole, i numeri su KV. `line` scrive una riga per la nota: «Annullato il … da …: motivo».
+ * la ricevuta se il cambio la vuole, i numeri e chi entra su KV. `line` scrive una riga per la nota: «Annullato il … da
+ * …: motivo».
  */
 function changePayment(
   deps: OfficeDeps,
@@ -762,10 +1010,11 @@ function changePayment(
     if ('kind' in outcome) return outcome
     const after = load(deps)
     publishNumbers(deps, after)
+    publishEntranceNow(deps, after)
     const view = buildView(deps, after, found.row, found.names)
     const changed = after.payments.find((candidate) => candidate.id === outcome.payment.id)
     const member = after.members.find((candidate) => candidate.number === changed?.memberNumber)
-    const mail = outcome.receipt && changed ? sendReceipt(deps, member, changed, outcome.settings, view) : 'none'
+    const mail = outcome.receipt && changed ? sendReceipt(deps, member, changed, outcome.settings, view, after) : 'none'
     return { kind: 'done', view, mail }
   })
 }
@@ -1074,4 +1323,543 @@ export function ignoreBankLine(deps: OfficeDeps, input: IgnoreBankLineInput): Ch
       return null
     })
   })
+}
+
+// --- I link personali (T9, ADR 0003), dalla scheda del socio. Li può mandare e ritirare chiunque entri nell'area.
+
+type LinkTarget = { row: AccessRow; names: string[]; member: MemberRow }
+
+/** Chi chiede e per quale socio: la pagina non è mai una prova, si rifà il controllo di «Accessi». */
+function linkTarget(deps: OfficeDeps, input: MemberLinkInput): LinkTarget | NoAccess | InvalidField {
+  const access = readAccessRows(deps)
+  const found = who(access, deps.email, input.person)
+  if (found.kind !== 'ok') return noAccess(deps)
+  const number = written(input.memberNumber)
+  const member = load(deps, access).members.find((candidate) => candidate.number === number)
+  if (!member) return invalid('member', number ? `Nessun socio con il numero ${number}.` : 'Manca il numero del socio.')
+  return { row: found.row, names: found.names, member }
+}
+
+/** Un socio receduto non entra più: un link nuovo non gli servirebbe. Con un recesso futuro, fino a quel giorno sì. */
+const leftMessage = (deps: OfficeDeps, member: MemberRow): string =>
+  member.leftOn && member.leftOn <= todayOf(deps)
+    ? `${fullName(member)} non è più fra i soci dal ${italianDate(member.leftOn)}: il link non si manda.`
+    : ''
+
+/**
+ * Crea un link nuovo per il socio, dentro il lucchetto, col cuore comune (member-links.ts): la chiave, la consegna (la
+ * mail, se c'è), poi la riga in «Link personali», con la sola impronta, e la riga in «Invii» con chi l'ha mandato. Se
+ * la consegna non riesce non resta niente. Restituisce il link, o null.
+ */
+function createLink(
+  deps: OfficeDeps,
+  target: LinkTarget,
+  channel: keyof typeof DISPATCH_CHANNEL_WORDS,
+  deliver: (url: string) => boolean,
+): string | null {
+  const { randomKey } = deps
+  if (!randomKey) throw new ContentError('Da qui i link non si creano: manca il generatore delle chiavi.')
+  return deps.withLock(() => {
+    const links = laterTable(deps, SOCI_SHEETS.links)
+    const dispatch = laterTable(deps, SOCI_SHEETS.dispatch)
+    const urls = createLinks(
+      { workbook: deps.workbook, now: deps.now, today: todayOf(deps), sha256Hex: deps.sha256Hex, randomKey },
+      links,
+      [target.member.number],
+      { table: dispatch, channel, sender: target.row.person },
+      ([url]) => deliver(url ?? ''),
+    )
+    return urls?.[0] ?? null
+  })
+}
+
+/** Dopo un cambio dei link: chi entra su KV, e la vista rifatta. */
+function viewAfterLinks(deps: OfficeDeps, target: LinkTarget): OfficeView {
+  const after = load(deps)
+  publishEntranceNow(deps, after)
+  return buildView(deps, after, target.row, target.names)
+}
+
+/** Se Google non lo dice, non si ferma niente: la mail prova a partire, e se non parte lo si vede. */
+function remainingMailQuota(deps: OfficeDeps): number {
+  try {
+    return deps.remainingMailQuota ? deps.remainingMailQuota() : Infinity
+  } catch {
+    return Infinity
+  }
+}
+
+/**
+ * «Manda il link»: un link nuovo, per mail, col tasto «Apri la Bussola». Non parte a un socio senza mail o receduto,
+ * né quando a Google restano poche mail per oggi: quelle servono alle ricevute.
+ */
+export function sendLink(deps: OfficeDeps, input: MemberLinkInput): ChangeResult {
+  return guard((): ChangeResult => {
+    const target = linkTarget(deps, input)
+    if ('kind' in target) return target
+    const { member } = target
+    const left = leftMessage(deps, member)
+    if (left) return { kind: 'error', message: left }
+    if (!member.email)
+      return {
+        kind: 'error',
+        message: `${fullName(member)} non ha una mail: usa «Copia il messaggio per WhatsApp».`,
+      }
+    if (remainingMailQuota(deps) < LINK_MAIL_MIN_QUOTA)
+      return {
+        kind: 'error',
+        message:
+          'Per oggi le mail sono quasi finite: «Manda il link» riparte domani. Intanto usa «Copia il messaggio per WhatsApp».',
+      }
+    const url = createLink(deps, target, 'mail', (link) => {
+      try {
+        send(deps, linkMail({ firstName: member.firstName, email: member.email, url: link }))
+        return true
+      } catch {
+        return false
+      }
+    })
+    if (!url)
+      return {
+        kind: 'error',
+        message:
+          'La mail non è partita, e il link non è stato creato. Riprova fra un momento, oppure usa «Copia il messaggio per WhatsApp».',
+      }
+    return { kind: 'done', view: viewAfterLinks(deps, target), mail: 'sent' }
+  })
+}
+
+/**
+ * «Copia il messaggio per WhatsApp»: un link nuovo, perché i link non si conservano in chiaro, e il testo da mandare
+ * al socio in privato. Il link in chiaro sta solo in questa risposta.
+ */
+export function whatsAppLink(deps: OfficeDeps, input: MemberLinkInput): WhatsAppLinkResult {
+  return guard((): WhatsAppLinkResult => {
+    const target = linkTarget(deps, input)
+    if ('kind' in target) return target
+    const left = leftMessage(deps, target.member)
+    if (left) return { kind: 'error', message: left }
+    const url = createLink(deps, target, 'whatsapp', () => true)
+    if (!url) return { kind: 'error', message: 'Il link non è stato creato: riprova fra un momento.' }
+    return {
+      kind: 'message',
+      text: whatsAppLinkText({ firstName: target.member.firstName, url }),
+      view: viewAfterLinks(deps, target),
+    }
+  })
+}
+
+/**
+ * «Ritira i link»: tutti i link del socio smettono di valere, e con la versione anche il telefono che si ricordava.
+ * Il socio non entra più finché non riceve un link nuovo. Vale anche per un socio receduto.
+ */
+export function retireMemberLinks(deps: OfficeDeps, input: MemberLinkInput): ChangeResult {
+  return guard((): ChangeResult => {
+    const target = linkTarget(deps, input)
+    if ('kind' in target) return target
+    deps.withLock(() => {
+      const table = laterTable(deps, SOCI_SHEETS.links)
+      const change = retireLinks(readLinks(table, deps.toCalendarDate), target.member.number, deps.now)
+      for (const index of change.rows)
+        deps.workbook.setCell(table.spec.name, index, columnOf(table, 'ritirato il'), change.at)
+      if (change.placeholder) deps.workbook.appendRow(table.spec.name, rowValues(table, change.placeholder))
+    })
+    return { kind: 'done', view: viewAfterLinks(deps, target), mail: 'none' }
+  })
+}
+
+// --- «Scrivi ai soci» (T5): solleciti, convocazioni, comunicazioni e l'apertura, con la stessa anteprima. Li usa
+// chiunque entri nell'area. Il lavoro sta nelle proprietà dello script, il cuore in outbox.ts.
+
+const graceOf = (sheet: Sheet) => ({
+  members: sheet.members,
+  payments: sheet.payments,
+  graceUntil: sheet.settings.dues.graceUntil,
+})
+
+/** Le righe di «Invii»; nessuna se la scheda non c'è ancora. */
+const dispatchRowsOf = (deps: OfficeDeps): DispatchRow[] =>
+  deps.workbook.values(SOCI_SHEETS.dispatch.name) ? readDispatch(readTable(deps.workbook, SOCI_SHEETS.dispatch)) : []
+
+function writeView(deps: OfficeDeps, sheet: Sheet, today: CalendarDate): OfficeWrite {
+  const recipients = Object.fromEntries(
+    SEND_KINDS.map((kind) => {
+      const audience = audienceOf(kind, graceOf(sheet), today)
+      return [kind, { mail: audience.mail.length, whatsApp: audience.whatsApp.length }]
+    }),
+  ) as OfficeWrite['recipients']
+  return { openingEnabled: deps.openingEnabled === true, recipients, drafts: DRAFTS }
+}
+
+const recipientOf = (sheet: Sheet, number: string): WriteRecipient => ({
+  number,
+  name: fullName(sheet.members.find((member) => member.number === number)) || `socio n. ${number}`,
+})
+
+/** I numeri dei soci che l'invio raggiunge oggi, per mail o su WhatsApp: l'elenco rifatto come alla conferma. */
+function listedNow(deps: OfficeDeps, sheet: Sheet, job: SendJob): Set<string> {
+  const audience = audienceOf(job.sendKind, graceOf(sheet), todayOf(deps))
+  return new Set([...audience.mail, ...audience.whatsApp].map((member) => member.number))
+}
+
+/** L'ultimo invio, per «Scrivi ai soci» e «Oggi»; null se non ce n'è, o se «Invii» non si legge. */
+function sendingView(deps: OfficeDeps, sheet: Sheet): OfficeSending | null {
+  const job = readJob(deps.state)
+  if (!job) return null
+  try {
+    const rows = dispatchRowsOf(deps)
+    const sent = sentNumbers(job, rows)
+    const remaining = remainingOf(job, rows)
+    // «Da sentire su WhatsApp» toglie chi è uscito dall'elenco dopo la conferma, come fa il lotto con le mail.
+    const listed = listedNow(deps, sheet, job)
+    const state: OfficeSending['state'] = job.stopped
+      ? 'stopped'
+      : !remaining.length
+        ? 'done'
+        : job.pausedBecause
+          ? 'paused'
+          : 'sending'
+    return {
+      sendKind: job.sendKind,
+      ref: job.ref,
+      subject: job.subject,
+      startedOn: deps.toCalendarDate(new Date(job.startedAt)),
+      sender: job.sender,
+      total: job.recipients.length,
+      sent: job.recipients.filter((number) => sent.has(number)).length,
+      state,
+      pausedBecause: state === 'paused' ? job.pausedBecause : '',
+      failed: job.failed.map((number) => recipientOf(sheet, number)),
+      skipped: job.skipped.map((number) => recipientOf(sheet, number)),
+      whatsApp: job.whatsApp
+        .filter((number) => listed.has(number))
+        .map((number) => ({
+          ...recipientOf(sheet, number),
+          phone: sheet.members.find((member) => member.number === number)?.phone ?? '',
+        })),
+    }
+  } catch (error) {
+    if (error instanceof ContentError) return null
+    throw error
+  }
+}
+
+/**
+ * «Messaggi»: chi segue i canali e le risposte pronte. Non ferma mai la pagina: una scheda che manca, o che non si
+ * legge, va in `missing`, e i cinque tasti ci sono comunque.
+ */
+function messagesView(deps: OfficeDeps): OfficeMessages {
+  const missing: string[] = []
+  const read = <T>(spec: SheetSpec, reader: (table: Table) => T): T | null => {
+    try {
+      if (deps.workbook.values(spec.name)) return reader(readTable(deps.workbook, spec))
+    } catch {
+      // Una scheda che non si legge è come una che manca: «Messaggi» lo dice, e il resto della pagina va.
+    }
+    missing.push(spec.name)
+    return null
+  }
+  const channels = read(SOCI_SHEETS.channels, readChannels) ?? []
+  const answers =
+    read(SOCI_SHEETS.answers, readAnswers) ??
+    ANSWER_BUTTONS.map(({ tasto, kind }) => ({ button: tasto, kind, found: false, text: '', passTo: '', how: '' }))
+  return { channels, answers, missing }
+}
+
+/** «4.230»: le migliaia col punto, come si scrivono in italiano. */
+const thousands = (count: number) => String(count).replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+
+/** La prima scadenza da fare, per data, il cui «cosa» comincia con «Convocazione dell'Assemblea». */
+function convocationDeadline(deps: OfficeDeps): { id: string; what: string; date: CalendarDate } | null {
+  if (!deps.content) return null
+  try {
+    const plain = (value: string) => value.trim().toLowerCase().replace(/’/g, "'")
+    const found = readDeadlines(readTable(deps.content(), SHEETS.deadlines), deps.toCalendarDate, [])
+      .filter((deadline) => !deadline.doneOn && plain(deadline.what).startsWith("convocazione dell'assemblea"))
+      .sort((a, b) => a.dueOn.localeCompare(b.dueOn))[0]
+    return found ? { id: found.id, what: found.what, date: found.dueOn } : null
+  } catch (error) {
+    if (error instanceof ContentError) return null
+    throw error
+  }
+}
+
+const OPENING_OFF = 'L’apertura non è ancora accesa: la accende chi cura la Bussola.'
+
+type Draft = {
+  kind: SendJob['sendKind']
+  subject: string
+  body: string
+  assemblyDate: CalendarDate | ''
+  ref: string
+  audience: ReturnType<typeof audienceOf>
+  check: string
+}
+
+/** I controlli del modulo, gli stessi all'anteprima e alla conferma; e l'impronta di ciò che l'anteprima ha mostrato. */
+function checkDraft(deps: OfficeDeps, input: WriteDraft, sheet: Sheet, today: CalendarDate): Draft | InvalidField {
+  const kind = SEND_KINDS.find((known) => known === input.sendKind)
+  if (!kind) return invalid('sendKind', 'Scegli a chi scrivere.')
+  if (kind === 'opening' && deps.openingEnabled !== true) return invalid('sendKind', OPENING_OFF)
+  // Gli a capo dell'oggetto, incollati da un altro testo, diventano uno spazio: prima del limite e dell'impronta.
+  const subject = written(input.subject).replace(/\s*[\r\n]+\s*/g, ' ')
+  if (!subject) return invalid('subject', "Scrivi l'oggetto.")
+  if (subject.length > SUBJECT_MAX)
+    return invalid(
+      'subject',
+      `L'oggetto è troppo lungo: al massimo ${SUBJECT_MAX} caratteri, ora sono ${thousands(subject.length)}.`,
+    )
+  const body = written(input.body)
+  if (!body) return invalid('body', 'Scrivi il testo della mail.')
+  if (body.length > BODY_MAX)
+    return invalid(
+      'body',
+      `Il testo è troppo lungo: al massimo ${thousands(BODY_MAX)} caratteri, ora sono ${thousands(body.length)}.`,
+    )
+  const placeholder = placeholderProblem(subject, body)
+  if (placeholder) return invalid(placeholder.field, placeholder.message)
+  let assemblyDate: CalendarDate | '' = ''
+  if (kind === 'notice') {
+    const date = written(input.assemblyDate)
+    if (!isCalendarDate(date)) return invalid('assemblyDate', 'Scrivi il giorno dell’Assemblea.')
+    if (date <= today) return invalid('assemblyDate', 'Il giorno dell’Assemblea deve venire dopo oggi.')
+    assemblyDate = date
+  }
+  const ref = dispatchRef(kind, today, assemblyDate, sheet.settings.dues)
+  const audience = audienceOf(kind, graceOf(sheet), today)
+  const numbers = (members: readonly MemberRow[]) => members.map((member) => member.number)
+  const check = deps.sha256Hex(
+    JSON.stringify([kind, ref, subject, body, assemblyDate, numbers(audience.mail), numbers(audience.whatsApp)]),
+  )
+  return { kind, subject, body, assemblyDate, ref, audience, check }
+}
+
+/** Le mail che partono oggi, se la scorta di Google non basta per tutte; null se bastano o se Google non lo dice. */
+function todayLimit(deps: OfficeDeps, count: number): number | null {
+  const room = remainingMailQuota(deps) - MIN_MAIL_QUOTA
+  if (!Number.isFinite(room)) return null
+  return Math.max(0, room) < count ? Math.max(0, room) : null
+}
+
+/** Il lotto con le giunture della segreteria: le mail passano da `send`, così «Salute» le conta. */
+const lotDeps = (deps: OfficeDeps): LotDeps => ({
+  workbook: deps.workbook,
+  content: deps.content,
+  state: deps.state,
+  toCalendarDate: deps.toCalendarDate,
+  clock: deps.clock ?? (() => deps.now),
+  send: (mail) => send(deps, mail),
+  remainingMailQuota: () => remainingMailQuota(deps),
+  kv: deps.kv,
+  scope: deps.scope,
+  sha256Hex: deps.sha256Hex,
+  randomKey: deps.randomKey,
+  openingEnabled: deps.openingEnabled === true,
+  log: deps.log,
+})
+
+/** L'anteprima: non scrive niente. */
+export function writePreview(deps: OfficeDeps, input: WriteDraft): WritePreviewResult {
+  return guard((): WritePreviewResult => {
+    const access = readAccessRows(deps)
+    if (who(access, deps.email, input.person).kind !== 'ok') return noAccess(deps)
+    const sheet = load(deps, access)
+    const today = todayOf(deps)
+    const draft = checkDraft(deps, input, sheet, today)
+    if ('field' in draft) return draft
+    const { kind, audience } = draft
+    const first = audience.mail[0]
+    const assembly = draft.assemblyDate
+      ? (() => {
+          const daysLeft = daysBetween(today, draft.assemblyDate)
+          return { date: draft.assemblyDate, daysLeft, tooSoon: daysLeft < NOTICE_DAYS }
+        })()
+      : null
+    return {
+      kind: 'preview',
+      sendKind: kind,
+      count: audience.mail.length,
+      recipients: audience.mail.map((member) => ({ number: member.number, name: fullName(member) })),
+      subject: draft.subject,
+      sample: first ? mailFor({ ...draft, sendKind: kind }, first, { dues: siteDues(sheet.settings) }).body : '',
+      whatsApp: audience.whatsApp.map((member) => ({
+        number: member.number,
+        name: fullName(member),
+        phone: member.phone,
+      })),
+      assembly,
+      deadline: kind === 'notice' ? convocationDeadline(deps) : null,
+      recent: recentSends(dispatchRowsOf(deps), kind, deps.now, deps.toCalendarDate),
+      todayLimit: todayLimit(deps, audience.mail.length),
+      missingIban: kind === 'reminder' && !siteDues(sheet.settings),
+      check: draft.check,
+    }
+  })
+}
+
+const STALE = "I dati sono cambiati dall'anteprima. Rifai l'anteprima prima di mandare."
+/** «18/11»: giorno e mese, senza zeri davanti, come nella pagina. */
+const dayMonth = (date: CalendarDate) => {
+  const [, month, day] = date.split('-').map(Number)
+  return `${day}/${month}`
+}
+const IN_PROGRESS = 'C’è già un invio in corso: aspetta che finisca, o fermalo con «Ferma l’invio».'
+
+/**
+ * «Manda»: rifà tutti i controlli dell'anteprima, scrive il lavoro e manda subito il primo lotto. La stessa conferma
+ * ripetuta vale una; se i dati sono cambiati dall'anteprima non scrive niente.
+ */
+export function writeSend(deps: OfficeDeps, input: WriteSendInput): WriteSendResult {
+  return guard((): WriteSendResult => {
+    const access = readAccessRows(deps)
+    const found = who(access, deps.email, input.person)
+    if (found.kind !== 'ok') return noAccess(deps)
+    const done = (): WriteSendResult => ({
+      kind: 'done',
+      view: buildView(deps, load(deps, access), found.row, found.names),
+      mail: 'none',
+    })
+    const key = written(input.key)
+    if (!key) return { kind: 'error', message: 'Rifai l’anteprima prima di mandare.' }
+    const repeated = (job: SendJob | null) => job?.key === key && job.check === written(input.check)
+    const reused = (job: SendJob | null) => job?.key === key && job.check !== written(input.check)
+    if (repeated(readJob(deps.state))) return done()
+    if (reused(readJob(deps.state))) return { kind: 'stale', message: STALE }
+    const sheet = load(deps, access)
+    const today = todayOf(deps)
+    const draft = checkDraft(deps, input, sheet, today)
+    if ('field' in draft) return draft
+    if (!draft.audience.mail.length && !draft.audience.whatsApp.length)
+      return invalid('sendKind', 'Non c’è nessuno a cui scrivere: nessun socio è in questo elenco.')
+    if (draft.check !== input.check) return { kind: 'stale', message: STALE }
+    const recent = recentSends(dispatchRowsOf(deps), draft.kind, deps.now, deps.toCalendarDate)
+    if (recent && input.again !== true)
+      return {
+        kind: 'error',
+        message: `${draft.kind === 'opening' ? 'Un invio dei link' : 'Un invio come questo'} è già partito il ${dayMonth(recent.date)}: spunta la casella per mandarlo di nuovo.`,
+      }
+    laterTable(deps, SOCI_SHEETS.dispatch)
+    if (draft.kind === 'opening') laterTable(deps, SOCI_SHEETS.links)
+    const refused = deps.withLock((): string => {
+      // Riletto dentro il lucchetto: due conferme insieme non fanno due invii.
+      const current = readJob(deps.state)
+      if (repeated(current)) return ''
+      if (reused(current)) return STALE
+      if (current && !current.stopped && !current.done) return IN_PROGRESS
+      const job: SendJob = {
+        key,
+        check: draft.check,
+        sendKind: draft.kind,
+        ref: draft.ref,
+        subject: draft.subject,
+        body: draft.body,
+        startedAt: (deps.clock ?? (() => deps.now))().toISOString(),
+        sender: found.row.person,
+        recipients: draft.audience.mail.map((member) => member.number),
+        failed: [],
+        skipped: [],
+        unrecorded: [],
+        whatsApp: draft.audience.whatsApp.map((member) => member.number),
+        stopped: false,
+        done: false,
+        pausedBecause: '',
+        deadlineId: draft.kind === 'notice' ? (convocationDeadline(deps)?.id ?? '') : '',
+        deadlineDone: false,
+      }
+      saveJob(deps.state, job)
+      runLot(lotDeps(deps), FIRST_LOT_MS)
+      return ''
+    })
+    if (refused === STALE) return { kind: 'stale', message: STALE }
+    if (refused) return { kind: 'error', message: refused }
+    return done()
+  })
+}
+
+/** Il socio di «Da sentire su WhatsApp» dell'ultimo invio; un errore per la pagina se non c'è. */
+function whatsAppJob(deps: OfficeDeps, number: string): SendJob | InvalidField {
+  const job = readJob(deps.state)
+  if (!job || !job.whatsApp.includes(number))
+    return invalid('member', `Il socio n. ${number} non è fra le persone da sentire su WhatsApp.`)
+  return job
+}
+
+/**
+ * «Copia il messaggio per WhatsApp», da «Da sentire su WhatsApp»: il testo per quel socio. Per l'apertura un link
+ * nuovo, pubblicato subito, senza riga in «Invii»: la riga la scrive «Segna come scritto».
+ */
+export function writeWhatsApp(deps: OfficeDeps, input: MemberLinkInput): WhatsAppLinkResult {
+  return guard((): WhatsAppLinkResult => {
+    const target = linkTarget(deps, input)
+    if ('kind' in target) return target
+    const job = whatsAppJob(deps, target.member.number)
+    if ('field' in job) return job
+    const before = load(deps)
+    if (!listedNow(deps, before, job).has(target.member.number))
+      return {
+        kind: 'error',
+        message: "Questa persona non è più fra quelle a cui scrivere: dopo la conferma è uscita dall'elenco.",
+      }
+    let url: string | undefined
+    if (job.sendKind === 'opening') {
+      if (deps.openingEnabled !== true) return { kind: 'error', message: OPENING_OFF }
+      const left = leftMessage(deps, target.member)
+      if (left) return { kind: 'error', message: left }
+      if (!deps.randomKey) throw new ContentError('Da qui i link non si creano: manca il generatore delle chiavi.')
+      // Come nei lotti: prima l'impronta su KV, poi la riga in «Link personali». Se Cloudflare non risponde, il link non
+      // nasce, e la segreteria non manda un link che non apre.
+      url = deps.withLock(() => openingLinks(lotDeps(deps), [target.member], before.members)?.get(target.member.number))
+      if (!url)
+        return {
+          kind: 'error',
+          message: 'Il sito dei soci non risponde: il link non vale ancora. Riprova tra qualche minuto.',
+        }
+    }
+    const sheet = load(deps)
+    return {
+      kind: 'message',
+      text: whatsAppText(job, target.member, { dues: siteDues(sheet.settings), url }),
+      view: buildView(deps, sheet, target.row, target.names),
+    }
+  })
+}
+
+/** «Segna come scritto»: la riga in «Invii» col canale WhatsApp, e il socio esce dall'elenco. Il doppio tocco no. */
+export function writeMarked(deps: OfficeDeps, input: MemberLinkInput): ChangeResult {
+  return viewAfter(deps, input.person, (row) =>
+    deps.withLock(() => {
+      const number = written(input.memberNumber)
+      const job = whatsAppJob(deps, number)
+      if ('field' in job) {
+        const last = readJob(deps.state)
+        return last && markedOnWhatsApp(last, dispatchRowsOf(deps), number) ? null : job
+      }
+      const table = laterTable(deps, SOCI_SHEETS.dispatch)
+      const at = (deps.clock ?? (() => deps.now))()
+      deps.workbook.appendRow(table.spec.name, rowValues(table, dispatchCells(job, number, 'whatsapp', at, row.person)))
+      saveJob(deps.state, { ...job, whatsApp: job.whatsApp.filter((other) => other !== number) })
+      return null
+    }),
+  )
+}
+
+/** «Ferma l'invio»: le mail che restano non partono più. L'elenco di WhatsApp resta, la scadenza no. */
+export function writeStop(deps: OfficeDeps, input: { person: string }): ChangeResult {
+  return viewAfter(deps, input.person, () =>
+    deps.withLock(() => {
+      const job = readJob(deps.state)
+      if (!job || job.stopped || job.done)
+        return { kind: 'error' as const, message: 'Non c’è nessun invio in corso da fermare.' }
+      saveJob(deps.state, { ...job, stopped: true })
+      return null
+    }),
+  )
+}
+
+/**
+ * Il giro dei 10 minuti riprende l'invio in corso, se c'è: un lotto, dentro il lucchetto di `deps.withLock` (nel giro,
+ * quello che il giro ha già preso). Restituisce la riga per il registro delle esecuzioni.
+ */
+export function resumeWriting(deps: OfficeDeps, budgetMs: number = CYCLE_LOT_MS): string {
+  return deps.withLock(() => runLot(lotDeps(deps), budgetMs))
 }

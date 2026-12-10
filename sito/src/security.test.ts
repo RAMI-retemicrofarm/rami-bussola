@@ -16,7 +16,7 @@ const onPagesDev = async (path: string, jwt?: string) =>
     env(),
   )
 
-// «Una pagina qualsiasi»: le pagine, una che non c'è, un rifiuto di Access, robots.txt e il dominio dei soci.
+// «Una pagina qualsiasi»: le pagine, una che non c'è, un rifiuto di Access, robots.txt e gli indirizzi dei soci.
 const anyPage = async () => {
   const jwt = await accessJwt()
   return [
@@ -27,7 +27,28 @@ const anyPage = async () => {
     ['robots.txt', await onPagesDev('/robots.txt')],
     ['il rimando dal dominio dei soci', await app.request('https://bussola.retemicrofarm.it/riservata', {}, env())],
     ['l’informativa del dominio dei soci', await app.request('https://bussola.retemicrofarm.it/privacy', {}, env())],
-    ['la pagina «apre a gennaio»', await app.request('https://bussola.retemicrofarm.it/', {}, env())],
+    ['il rimando a /entra', await app.request('https://bussola.retemicrofarm.it/', {}, env())],
+    ['/entra', await app.request('https://bussola-soci.pages.dev/entra', {}, env())],
+    [
+      'un link che non va',
+      await app.request(
+        'https://bussola-soci.pages.dev/entra',
+        {
+          method: 'POST',
+          body: new URLSearchParams({ t: 'x' }),
+          headers: { Origin: 'https://bussola-soci.pages.dev' },
+        },
+        env(),
+      ),
+    ],
+    [
+      'una POST da un altro sito',
+      await app.request(
+        'https://bussola-soci.pages.dev/entra',
+        { method: 'POST', body: new URLSearchParams({ t: 'x' }), headers: { Origin: 'https://example.org' } },
+        env(),
+      ),
+    ],
   ] as const
 }
 
@@ -40,9 +61,56 @@ describe('le intestazioni di sicurezza, su ogni risposta della vetrina', () => {
     }
   })
 
-  it('Referrer-Policy vale no-referrer', async () => {
-    for (const [, res] of await anyPage()) expect(res.headers.get('Referrer-Policy')).toBe('no-referrer')
+  // T9: sugli indirizzi dei soci vale same-origin. Con no-referrer il browser scrive «Origin: null» nella POST di un
+  // modulo, e «Entra nella Bussola» passerebbe solo dove c'è Sec-Fetch-Site: non su un iPhone fermo a iOS 15. Verso
+  // gli altri siti same-origin tace quanto no-referrer.
+  it('Referrer-Policy vale no-referrer su pages.dev e same-origin sugli indirizzi dei soci', async () => {
+    const members = ['dominio dei soci', '/entra', 'un link che non va', 'una POST da un altro sito']
+    for (const [name, res] of await anyPage()) {
+      const onMembers = members.some((part) => name.includes(part))
+      expect(res.headers.get('Referrer-Policy'), name).toBe(onMembers ? 'same-origin' : 'no-referrer')
+    }
   })
+
+  // T10: su pages.dev le pagine coi moduli dei soci («Mi candido», «Voglio partecipare») valgono same-origin per lo
+  // stesso motivo: con no-referrer la POST di un iPhone fermo a iOS 15 si fermerebbe al controllo dell'origine.
+  it.each(['/impegni/IMP-0006/candidati', '/gruppi/GDL-orti', '/gruppi/GDL-orti/partecipa'])(
+    'su pages.dev %s, che ha un modulo, vale same-origin',
+    async (path) => {
+      const res = await onPagesDev(path, await accessJwt())
+      expect(res.headers.get('Referrer-Policy')).toBe('same-origin')
+    },
+  )
+
+  // T10, seconda parte: Io ha «A che punto sono» e «Ho consegnato», la scheda in Riservata «Confermo la consegna», e
+  // le pagine che rispondono a quei moduli possono rimostrarli con l'errore.
+  it.each([
+    '/io',
+    '/io/impegni/IMP-0013/a-che-punto',
+    '/io/impegni/IMP-0013/consegnato',
+    '/riservata/impegni/IMP-0015',
+    '/riservata/impegni/IMP-0015/conferma',
+  ])('su pages.dev anche %s vale same-origin', async (path) => {
+    const res = await onPagesDev(path, await accessJwt())
+    expect(res.headers.get('Referrer-Policy')).toBe('same-origin')
+  })
+
+  it.each(['/io/altro', '/riservata/impegni', '/riservata/impegni/IMP-0015/altro', '/riservata/cantieri/CAN-0001'])(
+    'su pages.dev %s, senza moduli dei soci, resta no-referrer',
+    async (path) => {
+      const res = await onPagesDev(path, await accessJwt())
+      expect(res.headers.get('Referrer-Policy')).toBe('no-referrer')
+    },
+  )
+
+  // Da T10, seconda parte, la scheda in Riservata ha «Confermo la consegna» e vale same-origin (sotto).
+  it.each(['/', '/impegni', '/impegni/IMP-0006', '/gruppi', '/riservata'])(
+    'su pages.dev %s, senza moduli, resta no-referrer',
+    async (path) => {
+      const res = await onPagesDev(path, await accessJwt())
+      expect(res.headers.get('Referrer-Policy')).toBe('no-referrer')
+    },
+  )
 
   it('X-Robots-Tag vale noindex', async () => {
     for (const [, res] of await anyPage()) expect(res.headers.get('X-Robots-Tag')).toBe('noindex')

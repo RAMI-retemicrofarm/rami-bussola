@@ -31,4 +31,33 @@ su `http://localhost:8788`. In locale Cloudflare Access non c'è, e il sito non 
 
 ## Licenza
 
-MIT, vedi `LICENSE`.
+MIT, vedi `LICENSE`, salvo le parti di terzi qui sotto, che tengono la loro licenza.
+
+### Licenze di terzi
+
+- **I caratteri** in `sito/public/static/caratteri/`, presi da Fontsource 5.3.0 in WOFF2 e solo con l'alfabeto
+  latino, hanno la SIL Open Font License 1.1 e la tengono anche qui. Il testo di ognuna sta accanto al suo file:
+  - Young Serif, © 2023 The Young Serif Project Authors: `young-serif-OFL.txt`;
+  - Figtree, © 2022 The Figtree Project Authors: `figtree-OFL.txt`;
+  - DM Mono, © 2020 The DM Mono Project Authors: `dm-mono-OFL.txt`.
+- **Le icone** in `sito/src/renderer.tsx` sono disegnate per la Bussola sulla falsariga di
+  [Lucide](https://lucide.dev); quella della persona ricalca `user-round`. Lucide ha questa licenza (nel suo file
+  segue la licenza MIT di Feather, che vale solo per le icone prese da Feather: `user-round` non è fra quelle):
+
+  ```text
+  ISC License
+
+  Copyright (c) 2026 Lucide Icons and Contributors
+
+  Permission to use, copy, modify, and/or distribute this software for any
+  purpose with or without fee is hereby granted, provided that the above
+  copyright notice and this permission notice appear in all copies.
+
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+  WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+  MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+  ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+  WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+  ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+  OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+  ```

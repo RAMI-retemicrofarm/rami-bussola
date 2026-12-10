@@ -1,10 +1,14 @@
+import type { DoorAnswer } from '@bussola/condiviso'
 import { describe, expect, it } from 'vitest'
+import { JoinOutcomePage } from './gruppi.tsx'
 import {
   at,
   daysAgo,
   EMAILS,
+  enterWith,
   MEET,
   OFFICE_URL,
+  requestMembersPage,
   requestPage,
   reservedFixture,
   reservedWithOffice,
@@ -13,6 +17,9 @@ import {
   visibleText,
 } from './testing.ts'
 import { formatMeeting } from './ui.tsx'
+
+/** Le classi dei tasti della pagina, nell'ordine: `btn` è pieno, `btn sec` di carta. */
+const buttons = (html: string) => [...html.matchAll(/class="(btn(?: [^"]*)?)"/g)].map((m) => m[1])
 
 /** Una sezione della pagina, dal suo titolo al titolo dopo. */
 const section = (html: string, title: string) => {
@@ -96,6 +103,18 @@ describe('la pagina del gruppo', () => {
     expect(html).toContain('Gruppo non trovato')
   })
 
+  // TSb: la pagina ha un'azione sola, e quel tasto è pieno; è anche l'unico tasto della pagina.
+  it.each([
+    ['dietro Access', () => requestPage('/gruppi/GDL-inventato', EMAILS.board)],
+    ['dietro Access, senza l’istantanea del sito', () => requestPage('/gruppi/GDL-orti', EMAILS.board, { site: null })],
+    ['sul dominio dei soci', async () => requestMembersPage('/gruppi/GDL-inventato', await enterWith())],
+  ])('il gruppo che non c’è, %s, ha «Guarda i Gruppi» pieno, e nessun altro tasto', async (_, open) => {
+    const { res, html } = await open()
+    expect(res.status).toBe(404)
+    expect(html).toContain('<a class="btn" href="/gruppi">Guarda i Gruppi</a>')
+    expect(buttons(html)).toEqual(['btn'])
+  })
+
   it('il nome di chi non ha dato il consenso non c’è, perché non arriva', async () => {
     const site = siteFixture()
     const groups = site.groups.map((group) => ({
@@ -168,5 +187,47 @@ describe('i tasti del rappresentante su /cantieri', () => {
     expect(html).toContain(`href="${group?.newMeetingUrl?.replace(/&/g, '&amp;')}">Aggiungi un incontro`)
     const url = new URL(group?.newMeetingUrl ?? '')
     expect([...url.searchParams.values()]).toEqual(['pp_url', 'Orti e Suoli', 'k-orti'])
+  })
+})
+
+// TSb: dopo «Voglio partecipare», quando resta solo il «Torna a…», quel tasto è pieno; quando c'è anche la segreteria,
+// al più un tasto pieno.
+describe('la pagina dopo «Voglio partecipare»', () => {
+  const group = siteFixture().groups.find((candidate) => candidate.id === 'GDL-orti') ?? null
+  const page = (answer: DoorAnswer | null, withGroup = true) =>
+    (
+      <JoinOutcomePage answer={answer} group={withGroup ? group : null} today={daysAgo(0)} officeUrl={OFFICE_URL} />
+    ).toString()
+
+  it.each<[string, DoorAnswer]>([
+    ['fatta', { outcome: 'done' }],
+    ['già chiesta', { outcome: 'already', on: daysAgo(2) }],
+    ['rifiutata', { outcome: 'refused' }],
+  ])('richiesta %s: «Torna al gruppo» è l’unico tasto, ed è pieno', (_, answer) => {
+    const html = page(answer)
+    expect(html).toContain('<a class="btn" href="/gruppi/GDL-orti">Torna al gruppo</a>')
+    expect(buttons(html)).toEqual(['btn'])
+  })
+
+  it('rifiutata senza il gruppo: «Guarda i Gruppi» è l’unico tasto, ed è pieno', () => {
+    const html = page({ outcome: 'refused' }, false)
+    expect(html).toContain('<a class="btn" href="/gruppi">Guarda i Gruppi</a>')
+    expect(buttons(html)).toEqual(['btn'])
+  })
+
+  it('senza referente: pieno «Scrivi alla segreteria», di carta «Torna al gruppo»', () => {
+    const html = page({ outcome: 'noReferent' })
+    expect(buttons(html)).toEqual(['btn', 'btn sec'])
+    expect(html).toContain('<a class="btn sec" href="/gruppi/GDL-orti">Torna al gruppo</a>')
+  })
+
+  it.each<[string, DoorAnswer | null]>([
+    ['la porta che non risponde', null],
+    ['troppe richieste', { outcome: 'full' }],
+    ['senza la mail del socio', { outcome: 'noEmail' }],
+  ])('con %s, la segreteria e «Torna al gruppo» restano tutti e due di carta', (_, answer) => {
+    const html = page(answer)
+    expect(buttons(html)).toEqual(['btn sec', 'btn sec'])
+    expect(html).toContain(`href="${OFFICE_URL}"`)
   })
 })

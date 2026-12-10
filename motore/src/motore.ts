@@ -2,14 +2,16 @@
 // Apps Script (build.ts), e chiunque apra la pagina della segreteria può chiamarla con `google.script.run`, come
 // l'account della Bussola: tutte, tranne doGet e le office*, passano prima dalla guardia di callers.ts.
 import { HELLO_KEY } from '@bussola/condiviso'
-import { editorOnly, triggerOrEditor, type Callers } from './callers.ts'
+import { editorOnly, TRIGGER_RETRY_PAUSES_MS, triggerOrEditor, type Callers } from './callers.ts'
 import * as checks from './checks.ts'
 import {
+  checkBouncesNow,
   migrationRun,
   officeDeps,
   publishAfterReferentsEdit,
   recordAccessEdit,
   runCalendarSync,
+  runMonthlyExports,
   runMonthlyTasks,
   runOfficeSharingCheck,
   runPublication,
@@ -17,6 +19,7 @@ import {
   scheduleAfterContentEdit,
   setup,
   setupSociSheet,
+  watchSite,
 } from './google.ts'
 import { buildHello } from './hello.ts'
 import { cloudflareKv } from './kv.ts'
@@ -32,7 +35,15 @@ import {
   openOffice,
   previewPayment,
   recordPayment,
+  retireMemberLinks,
   saveRegister,
+  sendLink,
+  whatsAppLink,
+  writeMarked,
+  writePreview,
+  writeSend,
+  writeStop,
+  writeWhatsApp,
 } from './office.ts'
 import { officePageHtml } from './office-page.ts'
 import type {
@@ -44,20 +55,31 @@ import type {
   IgnoreBankLineInput,
   ImportBankInput,
   ImportResult,
+  MemberLinkInput,
   OfficeOpenResult,
   PaymentActionInput,
   PaymentInput,
   PreviewResult,
   RecordResult,
   SaveRegisterInput,
+  WhatsAppLinkResult,
+  WriteDraft,
+  WritePreviewResult,
+  WriteSendInput,
+  WriteSendResult,
 } from './office-api.ts'
 import { requiredProperty } from './properties.ts'
 
-/** Chi lancia, chi fa girare lo script e i trigger del progetto, chiesti a Google solo quando servono. */
+/**
+ * Chi lancia, chi fa girare lo script e i trigger del progetto, chiesti a Google solo quando servono; la pausa e il
+ * registro, per richiederli se Google non li dà.
+ */
 const callers: Callers = {
   activeEmail: () => Session.getActiveUser().getEmail(),
   effectiveEmail: () => Session.getEffectiveUser().getEmail(),
   triggerIds: () => ScriptApp.getProjectTriggers().map((trigger) => trigger.getUniqueId()),
+  pause: (ms) => Utilities.sleep(ms),
+  log: (line) => console.log(line),
 }
 
 /** Le prove dell'imbastitura (checks.ts), dall'editor. */
@@ -66,12 +88,16 @@ export function checkSharing(): void {
   checks.checkSharing()
 }
 
+/** Da T11a: le mail tornate indietro cercate subito, dall'editor; nel registro quante sono e la scorta delle mail. */
 export function checkBounces(): void {
   editorOnly(callers)
-  checks.checkBounces()
+  console.log(checkBouncesNow())
 }
 
-/** Scrive su KV il valore che legge la pagina «Ciao». Si lancia dall'editor. */
+/**
+ * Scrive su KV la chiave di prova `v1/ciao.json`, con l'ora: prova che il token di Cloudflare scrive. Si lancia
+ * dall'editor; nessuna pagina della vetrina la legge più.
+ */
 export function publishHello(): void {
   editorOnly(callers)
   const kv = cloudflareKv(
@@ -85,10 +111,15 @@ export function publishHello(): void {
   kv.put(HELLO_KEY, JSON.stringify(buildHello(new Date())))
 }
 
-/** La pubblicazione, dal trigger dei 10 minuti. */
+/** La pubblicazione, dal trigger dei 10 minuti; da T11b, dopo, il controllo del sito, anche se il giro si ferma. */
 export function everyTenMinutes(e?: GoogleAppsScript.Events.TimeDriven): void {
+  const started = Date.now()
   triggerOrEditor(callers, e)
-  runPublication()
+  try {
+    runPublication()
+  } finally {
+    watchSite(started)
+  }
 }
 
 /** La pubblicazione, dal trigger delle risposte del Modulo «Aggiorna il cantiere». */
@@ -123,14 +154,27 @@ export function publishReferents(e?: GoogleAppsScript.Events.TimeDriven): void {
 
 /**
  * Dal trigger di ogni notte: il primo del mese chiude l'uso del mese prima (usage.ts) e fa l'automatismo mensile
- * della segreteria, la scadenza «misura» e il libro soci nel Drive (monthly.ts); ogni notte allinea il calendario
- * «Scadenze RAMI» (calendar.ts).
+ * della segreteria, la scadenza «misura», il libro soci nel Drive e, da T8, la pulizia dei dati scaduti (monthly.ts);
+ * ogni notte allinea il calendario «Scadenze RAMI» (calendar.ts). Per ultime, col tempo che resta, le esportazioni del
+ * mese (exports.ts). Ogni lavoro va per sé: se uno si ferma gli altri vanno avanti, e alla fine l'esecuzione resta
+ * fallita, così Google la segnala. Il calendario no, com'era: scrive il suo problema nel registro. Se Google non dà
+ * l'elenco dei trigger, la guardia lo richiede dopo le pause (callers.ts): gira una volta sola per notte. Le pause
+ * contano nei 5 minuti delle esportazioni, che partono da `started`.
  */
 export function closeUsage(e?: GoogleAppsScript.Events.TimeDriven): void {
-  triggerOrEditor(callers, e)
-  for (const line of runUsageClose()) console.log(line)
-  for (const line of runMonthlyTasks()) console.log(line)
-  for (const line of runCalendarSync()) console.log(line)
+  const started = Date.now()
+  triggerOrEditor(callers, e, TRIGGER_RETRY_PAUSES_MS)
+  const problems = new Set<string>()
+  for (const job of [runUsageClose, runMonthlyTasks, runCalendarSync, () => runMonthlyExports(started)]) {
+    try {
+      for (const line of job()) console.log(line)
+    } catch (error) {
+      const problem = error instanceof Error ? error.message : String(error)
+      console.log(`Un lavoro della notte si è fermato: ${problem}`)
+      problems.add(problem)
+    }
+  }
+  if (problems.size) throw new Error([...problems].join(' · '))
 }
 
 /** Prepara Foglio contenuti, Moduli e trigger. Si lancia dall'editor; si può rilanciare. */
@@ -205,15 +249,62 @@ export function officeSaveRegister(input: SaveRegisterInput): ChangeResult {
   return saveRegister(officeDeps(), input)
 }
 
-/** Dal trigger installabile onEdit del Foglio soci, creato da `setupSoci` con l'account della Bussola. */
+/** «Manda il link», dalla scheda del socio (T9): un link personale nuovo, per mail. */
+export function officeSendLink(input: MemberLinkInput): ChangeResult {
+  return sendLink(officeDeps(), input)
+}
+
+/** «Copia il messaggio per WhatsApp»: un link personale nuovo, nel testo da mandare al socio. */
+export function officeWhatsAppLink(input: MemberLinkInput): WhatsAppLinkResult {
+  return whatsAppLink(officeDeps(), input)
+}
+
+/** «Ritira i link»: il socio non entra più finché non riceve un link nuovo. */
+export function officeRetireLinks(input: MemberLinkInput): ChangeResult {
+  return retireMemberLinks(officeDeps(), input)
+}
+
+/** «Scrivi ai soci» (T5): l'anteprima, che non scrive niente. */
+export function officeWritePreview(input: WriteDraft): WritePreviewResult {
+  return writePreview(officeDeps(), input)
+}
+
+/** «Manda»: il lavoro nelle proprietà e il primo lotto; gli altri li manda il giro dei 10 minuti. */
+export function officeWriteSend(input: WriteSendInput): WriteSendResult {
+  return writeSend(officeDeps(), input)
+}
+
+/** «Copia il messaggio per WhatsApp», da «Da sentire su WhatsApp». */
+export function officeWriteWhatsApp(input: MemberLinkInput): WhatsAppLinkResult {
+  return writeWhatsApp(officeDeps(), input)
+}
+
+/** «Segna come scritto»: la riga in «Invii» col canale WhatsApp. */
+export function officeWriteMarked(input: MemberLinkInput): ChangeResult {
+  return writeMarked(officeDeps(), input)
+}
+
+/** «Ferma l'invio». */
+export function officeWriteStop(input: { person: string }): ChangeResult {
+  return writeStop(officeDeps(), input)
+}
+
+/**
+ * Dal trigger installabile onEdit del Foglio soci, creato da `setupSoci` con l'account della Bussola. Se Google non dà
+ * l'elenco dei trigger, la guardia lo richiede dopo le pause (callers.ts): un cambio non scritto nel registro si perde.
+ * Allora l'ora e il «dopo» della riga sono quelli di quando il motore guarda, fino a 2 minuti e mezzo dopo il cambio.
+ */
 export function onAccessEdit(e: GoogleAppsScript.Events.SheetsOnEdit): void {
-  triggerOrEditor(callers, e)
+  triggerOrEditor(callers, e, TRIGGER_RETRY_PAUSES_MS)
   recordAccessEdit(e)
 }
 
-/** Dal trigger di ogni giorno: le condivisioni fuori dall'elenco vanno in «Oggi» del segretario. */
+/**
+ * Dal trigger di ogni giorno: le condivisioni fuori dall'elenco vanno in «Oggi» del segretario. Se Google non dà
+ * l'elenco dei trigger, la guardia lo richiede dopo le pause (callers.ts): gira una volta sola al giorno.
+ */
 export function checkOfficeSharing(e?: GoogleAppsScript.Events.TimeDriven): void {
-  triggerOrEditor(callers, e)
+  triggerOrEditor(callers, e, TRIGGER_RETRY_PAUSES_MS)
   console.log(JSON.stringify(runOfficeSharingCheck()))
 }
 

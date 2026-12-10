@@ -106,9 +106,10 @@ test.describe('la Home', () => {
     await page.goto('/')
     await expect(page.locator('#incontro')).toContainText('GdL Orti e Suoli')
     await expect(page.getByText(DEMO_MEET.coordination)).toHaveCount(0)
-    const recent = page.locator('h2:text-is("Cosa succede") + .card h3')
+    // TSb: gli elenchi della Home senza scatola, `.righe` al posto di `.card`.
+    const recent = page.locator('h2:text-is("Cosa succede") + .righe h3')
     await expect(recent).toHaveText(['Rete dei mercati contadini', 'Corso sui suoli vivi', 'Scambio di semi autunnale'])
-    const deadlines = page.locator('h2:text-is("Prossime scadenze") + .card')
+    const deadlines = page.locator('h2:text-is("Prossime scadenze") + .righe')
     await expect(deadlines).toContainText('Raduno di primavera')
     await expect(deadlines).not.toContainText('Assemblea dei soci di primavera')
     await expect(deadlines).not.toContainText('Quota annuale')
@@ -157,7 +158,7 @@ test.describe('le altre pagine', () => {
   test('la ricerca trova un gruppo, un cantiere e un link; senza risultati lo dice', async ({ page }) => {
     await page.goto('/')
     const search = async (word: string) => {
-      await page.getByLabel('Cerca fra gruppi, cantieri e link').fill(word)
+      await page.getByLabel('Cerca fra gruppi, cantieri, impegni e link').fill(word)
       await page.getByRole('button', { name: 'Cerca' }).click()
     }
     await search('Biodiversità')
@@ -204,7 +205,7 @@ test.describe('con JavaScript spento', () => {
 
   test('la ricerca e i filtri vanno coi soli link e moduli', async ({ page }) => {
     await page.goto('/')
-    await page.getByLabel('Cerca fra gruppi, cantieri e link').fill('mercati')
+    await page.getByLabel('Cerca fra gruppi, cantieri, impegni e link').fill('mercati')
     await page.getByRole('button', { name: 'Cerca' }).click()
     await expect(page).toHaveURL(/\/cerca\?q=mercati$/)
     await page.getByRole('link', { name: 'Rete dei mercati contadini' }).click()

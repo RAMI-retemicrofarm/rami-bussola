@@ -240,6 +240,40 @@ describe('reconcile', () => {
     ])
   })
 
+  describe('dopo la pulizia, che tiene le righe dell’anno in corso e di quello prima (T8)', () => {
+    const january = [
+      payment({ id: 'P-prima', date: '2025-12-29' }),
+      payment({ id: 'P-1-gennaio', date: '2026-01-01' }),
+      payment({ id: 'P-7-gennaio', date: '2026-01-07' }),
+      payment({ id: 'P-8-gennaio', date: '2026-01-08' }),
+    ]
+    const missing = (...dates: string[]) =>
+      ids(
+        reconcile(
+          dates.map((date) => line({ date, amount: 5, reason: 'donazione' })),
+          january,
+          { today: '2027-03-01' },
+        ),
+      ).toMatch.filter(([kind]) => kind === 'paymentWithoutBank')
+
+    it('un bonifico dei primi 7 giorni non è «da abbinare»: la sua riga può essere di fine dicembre, e non c’è più', () => {
+      expect(missing('2026-01-01', '2026-06-01')).toEqual([['paymentWithoutBank', 'P-8-gennaio']])
+    })
+
+    it('finché le righe di prima ci sono, conta tutto il periodo', () => {
+      expect(missing('2025-12-01', '2026-06-01').map(([, id]) => id)).toEqual([
+        'P-prima',
+        'P-1-gennaio',
+        'P-7-gennaio',
+        'P-8-gennaio',
+      ])
+    })
+
+    it('se l’estratto conto comincia più avanti, conta da lì', () => {
+      expect(missing('2026-01-20', '2026-06-01')).toEqual([])
+    })
+  })
+
   it('due righe uguali che non si abbinano mai sono da controllare solo per 45 giorni, poi resta «Da abbinare»', () => {
     // Senza riferimento né «socio n.» non si abbinano mai: senza un limite «Niente da controllare» non tornerebbe più.
     const pair = (date: string) => [

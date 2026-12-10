@@ -1,7 +1,23 @@
-import { normalizeEmail, saltKey, usageKey, type ReservedPerson, type Role } from '@bussola/condiviso'
-import { describe, expect, it } from 'vitest'
+import {
+  normalizeEmail,
+  RESERVED_KEY,
+  saltKey,
+  usageKey,
+  usageMonth,
+  type ReservedPerson,
+  type Role,
+} from '@bussola/condiviso'
+import { describe, expect, it, vi } from 'vitest'
 import { sha256Hex } from './identity.ts'
-import { EMAILS, memoryKvNamespace, requestPage, reservedFixture } from './testing.ts'
+import {
+  EMAILS,
+  enterWith,
+  LINK_KEYS,
+  memoryKvNamespace,
+  requestMembersPage,
+  requestPage,
+  reservedFixture,
+} from './testing.ts'
 import { count, usageFingerprint } from './usage.ts'
 
 const october = new Date('2026-10-20T10:00:00Z')
@@ -118,6 +134,88 @@ describe('chi conta su pages.dev', () => {
       throw new Error('KV giù')
     }
     const { res } = await requestPage('/', EMAILS.board, {}, kv)
+    expect(res.status).toBe(200)
+  })
+})
+
+// T9: sugli indirizzi dei soci conta il socio entrato, una volta al mese, col suo numero. Chi è una Persona della
+// Riservata conta già su pages.dev: qui no. Per saperlo serve l'istantanea riservata, che si legge solo quando la
+// chiave del mese non c'è ancora, e non arriva mai alla pagina.
+describe('chi conta sugli indirizzi dei soci', () => {
+  const month = () => usageMonth(new Date())
+
+  it('il socio entrato conta nell’area soci, una volta sola anche se apre dieci pagine', async () => {
+    const kv = memoryKvNamespace()
+    const cookie = await enterWith()
+    for (const path of ['/', '/cantieri', '/gruppi', '/io', '/', '/link', '/primo-giorno', '/cerca', '/', '/io'])
+      await requestMembersPage(path, cookie, {}, kv)
+    expect(usageKeys(kv)).toEqual([expect.stringMatching(/^uso:\d{4}-\d{2}:soci:[0-9a-f]{64}$/)])
+    expect(kv.puts.filter((key) => key.startsWith('uso:'))).toHaveLength(1)
+  })
+
+  it('l’impronta si fa sul numero socio, col sale del mese', async () => {
+    const kv = memoryKvNamespace({ [saltKey(month())]: 'sale preparato' })
+    await requestMembersPage('/', await enterWith(), {}, kv)
+    const fingerprint = await usageFingerprint({ memberNumber: '101', email: '' }, 'sale preparato')
+    expect(usageKeys(kv)).toEqual([usageKey(month(), 'soci', fingerprint ?? '')])
+  })
+
+  it('due soci contano due', async () => {
+    const kv = memoryKvNamespace()
+    await requestMembersPage('/', await enterWith(LINK_KEYS.member), {}, kv)
+    await requestMembersPage('/', await enterWith(LINK_KEYS.renewing), {}, kv)
+    expect(usageKeys(kv)).toHaveLength(2)
+  })
+
+  it('chi è una Persona della Riservata ed entra dal suo link da socio non conta fra i soci', async () => {
+    // Il socio 34 è il rappresentante di Orti e Suoli nell'istantanea riservata.
+    const kv = memoryKvNamespace()
+    const { res } = await requestMembersPage('/', await enterWith(LINK_KEYS.rep), {}, kv)
+    expect(res.status).toBe(200)
+    expect(usageKeys(kv)).toEqual([])
+  })
+
+  it('se l’istantanea riservata non c’è, il socio conta', async () => {
+    const kv = memoryKvNamespace()
+    await requestMembersPage('/', await enterWith(LINK_KEYS.rep), { reserved: null }, kv)
+    expect(usageKeys(kv)).toHaveLength(1)
+  })
+
+  it('l’istantanea riservata si legge solo quando la chiave del mese non c’è ancora', async () => {
+    const kv = memoryKvNamespace()
+    const get = vi.spyOn(kv, 'get')
+    const reads = () => get.mock.calls.filter((call) => String(call[0]) === RESERVED_KEY).length
+    const cookie = await enterWith()
+    expect(reads()).toBe(0)
+    await requestMembersPage('/', cookie, {}, kv)
+    expect(reads()).toBe(1)
+    for (const path of ['/cantieri', '/io', '/']) await requestMembersPage(path, cookie, {}, kv)
+    expect(reads()).toBe(1)
+  })
+
+  it('chi non è entrato non conta: né /entra, né un rimando, né un link che non va', async () => {
+    const kv = memoryKvNamespace()
+    await requestMembersPage('/entra', undefined, {}, kv)
+    await requestMembersPage('/', undefined, {}, kv)
+    await requestMembersPage('/entra', undefined, { form: { t: LINK_KEYS.retired } }, kv)
+    await requestMembersPage('/entra', undefined, { form: { t: LINK_KEYS.lapsed } }, kv)
+    expect(kv.puts).toEqual([])
+  })
+
+  it('entrare ed uscire non contano: conta chi apre una pagina', async () => {
+    const kv = memoryKvNamespace()
+    const { res } = await requestMembersPage('/entra', undefined, { form: { t: LINK_KEYS.member } }, kv)
+    expect(res.status).toBe(303)
+    await requestMembersPage('/esci', await enterWith(), { form: {} }, kv)
+    expect(usageKeys(kv)).toEqual([])
+  })
+
+  it('se KV non scrive la pagina si apre lo stesso', async () => {
+    const kv = memoryKvNamespace()
+    kv.put = async () => {
+      throw new Error('KV giù')
+    }
+    const { res } = await requestMembersPage('/', await enterWith(), {}, kv)
     expect(res.status).toBe(200)
   })
 })

@@ -1,4 +1,7 @@
-/** La chiave della prova dell'imbastitura: il motore la scrive su KV, la pagina «Ciao» la legge. */
+/**
+ * La chiave della prova dell'imbastitura: il motore la scrive su KV con `publishHello`, per provare che il token di
+ * Cloudflare scrive. Nessuna pagina della vetrina la legge più: si guarda nel KV, dove ha l'ora della scrittura.
+ */
 export const HELLO_KEY = 'v1/ciao.json'
 
 export type Hello = {
@@ -10,7 +13,7 @@ export type Hello = {
 
 const MAX_MESSAGE = 200
 
-/** Ciò che arriva da KV non è fidato finché non ha la forma giusta: altrimenti la pagina fa come se non ci fosse. */
+/** Ciò che arriva da KV non è fidato finché non ha la forma giusta: altrimenti vale come se non ci fosse. */
 export function parseHello(value: unknown): Hello | null {
   if (typeof value !== 'object' || value === null) return null
   const { version, message, writtenAt } = value as Record<string, unknown>

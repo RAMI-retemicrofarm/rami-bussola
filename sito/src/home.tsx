@@ -1,6 +1,7 @@
 // /, la Home: il prossimo incontro con «Entra su Meet» (per il rappresentante quello del suo GdL, col tasto per
 // aggiornarlo e aggiungerne uno), le quattro domande, «Il primo giorno» a un tocco, «Cosa succede» coi tre cantieri
-// aggiornati più di recente, le scadenze dei soci dei prossimi 90 giorni, i link della persona e la ricerca. Ogni
+// aggiornati più di recente, le scadenze dei soci dei prossimi 90 giorni, «Cerchiamo persone» con gli impegni aperti
+// (da T10, nascosto se non ce ne sono), i link della persona e la ricerca. Ogni
 // risposta sta al più a due tocchi: sulla Home stessa, o sulla pagina a cui porta la domanda, o una pagina più in là.
 import {
   COORDINATION_ID,
@@ -12,13 +13,13 @@ import {
   type CalendarDate,
   type LocalDateTime,
   type ReservedPerson,
-  type ReservedSnapshot,
   type SiteSnapshot,
 } from '@bussola/condiviso'
+import { PeopleWanted } from './bacheca.tsx'
 import { SearchForm } from './cerca.tsx'
-import { repGroupId } from './identity.ts'
+import { repGroupId, type Works } from './identity.ts'
 import { linksFor } from './link.tsx'
-import { formatDay, KIND_LABELS, MeetingCard, sinceUpdate } from './ui.tsx'
+import { formatDay, groupLabel, KIND_LABELS, MeetingCard, sinceUpdate } from './ui.tsx'
 
 /** Le quattro domande di chi si orienta, ognuna con dove trova la risposta. */
 export const QUESTIONS = [
@@ -37,7 +38,7 @@ const HOME_LINKS = 4
 
 function NextMeeting(props: {
   site: SiteSnapshot | null
-  reserved: ReservedSnapshot | null
+  reserved: Works | null
   person: ReservedPerson | null
   now: LocalDateTime
   today: CalendarDate
@@ -47,7 +48,7 @@ function NextMeeting(props: {
   const myGroup = myGroupId ? reserved?.groups.find((group) => group.id === myGroupId) : undefined
   // Il Coordinamento non è un GdL: si chiama col suo nome.
   const label = (id: string) =>
-    id === COORDINATION_ID ? COORDINATION_ID : `GdL ${site?.groups.find((group) => group.id === id)?.name ?? id}`
+    id === COORDINATION_ID ? COORDINATION_ID : groupLabel(site?.groups.find((group) => group.id === id)?.name ?? id)
 
   // Il rappresentante vede il suo gruppo: il prossimo incontro, anche se non è visibile ai soci (l'istantanea
   // riservata li ha tutti), e i suoi tasti.
@@ -55,7 +56,7 @@ function NextMeeting(props: {
     const meeting = nextMeeting(reserved.meetings, now, myGroup.id)
     return (
       <section class="card mia" id="incontro" aria-labelledby="mio-gruppo">
-        <h2 id="mio-gruppo">Il mio gruppo: GdL {myGroup.name}</h2>
+        <h2 id="mio-gruppo">Il mio gruppo: {groupLabel(myGroup.name)}</h2>
         {meeting ? (
           <MeetingCard meeting={meeting} internal={!meeting.membersCanSee} today={today} />
         ) : (
@@ -88,7 +89,7 @@ function NextMeeting(props: {
 
 export function HomePage(props: {
   site: SiteSnapshot | null
-  reserved: ReservedSnapshot | null
+  reserved: Works | null
   person: ReservedPerson | null
   now: LocalDateTime
   today: CalendarDate
@@ -97,7 +98,7 @@ export function HomePage(props: {
   const groupName = (id: string) =>
     site?.groups.find((group) => group.id === id)?.name ?? reserved?.groups.find((group) => group.id === id)?.name ?? id
   const recent = reserved ? recentlyUpdated(reserved.projects) : []
-  const updated = (project: ReservedSnapshot['projects'][number]) => {
+  const updated = (project: Works['projects'][number]) => {
     const days = projectSignals(project, today, reserved?.staleDays ?? 30).daysSinceUpdate
     return days === null ? sinceUpdate(days) : `aggiornato ${sinceUpdate(days)}`
   }
@@ -126,7 +127,8 @@ export function HomePage(props: {
       </a>
 
       <h2 id="cosa-succede">Cosa succede</h2>
-      <div class="card">
+      {/* «righe»: un elenco senza scatola, il filo fra le righe; il contorno resta alle schede di una cosa sola. */}
+      <div class="righe">
         {!reserved && <p role="status">I cantieri non sono ancora arrivati dal Foglio.</p>}
         {reserved && recent.length === 0 && <p>Non ci sono cantieri aperti.</p>}
         {recent.map((project) => (
@@ -134,7 +136,7 @@ export function HomePage(props: {
             <div>
               <h3>{project.title}</h3>
               <p class="small">
-                GdL {groupName(project.groupId)} · {updated(project)}
+                {groupLabel(groupName(project.groupId))} · {updated(project)}
               </p>
               {project.lastNews && <p>{project.lastNews}</p>}
             </div>
@@ -148,7 +150,7 @@ export function HomePage(props: {
       </div>
 
       <h2>Prossime scadenze</h2>
-      <div class="card">
+      <div class="righe">
         {!site && <p role="status">Le scadenze non sono ancora arrivate dal Foglio.</p>}
         {site && deadlines.length === 0 && <p>Nessuna scadenza nei prossimi {SITE_DEADLINE_DAYS} giorni.</p>}
         {deadlines.map((deadline) => (
@@ -163,8 +165,10 @@ export function HomePage(props: {
         ))}
       </div>
 
+      <PeopleWanted site={site} today={today} />
+
       <h2>I tuoi link</h2>
-      <div class="card">
+      <div class="righe">
         {!site && <p role="status">I link non sono ancora arrivati dal Foglio.</p>}
         {links.map((link) => (
           <a class="voce" href={link.url}>
@@ -178,7 +182,8 @@ export function HomePage(props: {
         )}
       </div>
 
-      <SearchForm />
+      {/* Qui la ricerca non è l'azione principale: il suo tasto è di carta (nella pagina Cerca è pieno). */}
+      <SearchForm secondary />
     </>
   )
 }

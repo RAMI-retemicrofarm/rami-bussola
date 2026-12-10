@@ -10,6 +10,10 @@
   "vars": {
     "ACCESS_TEAM_DOMAIN": "steep-term-d727.cloudflareaccess.com",
     "ACCESS_AUD": "a7fa5eacee8f5aaf2becba79219efcd5b694690e777147f68fa4faf9cc9323b5", // gitleaks:allow
+    // La fascia «Versione di prova · Dicci com'è andata» (TB), in testa a ogni pagina finché dura la prova: qui va il
+    // link corto del Modulo dei riscontri, quello che Google dà da «Invia» (https://forms.gle/…). Se è vuoto, o non è
+    // di un Modulo Google, la fascia non c'è. Alla consegna si svuota.
+    "BETA_FEEDBACK_URL": "",
   },
   // Il KV dell'account di RAMI, creato il 21/10/2026; in locale wrangler usa un KV finto con lo stesso id.
   "kv_namespaces": [

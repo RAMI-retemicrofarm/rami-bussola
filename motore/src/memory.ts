@@ -1,6 +1,5 @@
 // Il Foglio, il Modulo, KV e le proprietà dello script in memoria: per i test, che girano in Node, e per scrivere il
 // KV locale delle E2E con lo stesso giro del motore. Non entra nel file unito per Apps Script.
-import type { Workbook } from './content.ts'
 import {
   parsePrefilledUrl,
   type CommitmentAnswer,
@@ -9,11 +8,12 @@ import {
   type Prefilled,
   type UpdateAnswer,
 } from './form.ts'
+import type { CleanupWorkbook, FormArchive } from './cleanup.ts'
 import type { CommitmentFormSource, FormSource } from './cycle.ts'
+import type { TraceStore } from './cycle-trace.ts'
 import type { KvStore } from './kv.ts'
-import type { PublishState } from './publish.ts'
 
-export type MemoryWorkbook = Workbook & { sheets: Record<string, unknown[][]> }
+export type MemoryWorkbook = CleanupWorkbook & { sheets: Record<string, unknown[][]> }
 
 export function memoryWorkbook(sheets: Record<string, unknown[][]>): MemoryWorkbook {
   const sheet = (name: string) => {
@@ -32,6 +32,12 @@ export function memoryWorkbook(sheets: Record<string, unknown[][]>): MemoryWorkb
     },
     appendRow(name, values) {
       sheet(name).push([...values])
+    },
+    deleteRows(name, start, count) {
+      const rows = sheet(name)
+      if (start < 1 || count < 1 || start + count > rows.length)
+        throw new Error(`Nel Foglio finto «${name}» non ha ${count} righe da togliere dalla ${start + 1}`)
+      rows.splice(start, count)
     },
   }
 }
@@ -60,6 +66,10 @@ export function memoryKv(): MemoryKv {
       kv.writes.push(key)
       if (options?.expirationTtl) kv.ttls.set(key, options.expirationTtl)
     },
+    get(key) {
+      fail(`leggendo ${key}`)
+      return kv.values.get(key) ?? null
+    },
     list(prefix) {
       fail(`elencando ${prefix}`)
       return [...kv.values.keys()].filter((key) => key.startsWith(prefix)).sort()
@@ -72,9 +82,15 @@ export function memoryKv(): MemoryKv {
   return kv
 }
 
-export function memoryState(): PublishState & { values: Map<string, string> } {
+export function memoryState(): TraceStore & { values: Map<string, string> } {
   const values = new Map<string, string>()
-  return { values, get: (name) => values.get(name) ?? null, set: (name, value) => void values.set(name, value) }
+  return {
+    values,
+    get: (name) => values.get(name) ?? null,
+    set: (name, value) => void values.set(name, value),
+    remove: (name) => void values.delete(name),
+    names: () => [...values.keys()],
+  }
 }
 
 export function memoryForm<A = UpdateAnswer, P extends Prefilled = Prefilled>(
@@ -105,4 +121,29 @@ export function memoryCommitmentForm(
     url: () => url,
   }
   return form
+}
+
+export type MemoryArchive = FormArchive & {
+  /** Il Modulo che non risponde: `true`, o il messaggio di Google. */
+  down: boolean | string
+  /** Chiamata prima di togliere una risposta: un errore ferma la cancellazione lì. */
+  onRemove: (id: string) => void
+}
+
+/** Le risposte di un Modulo in memoria, per la pulizia: ciò che `remove` toglie non torna. */
+export function memoryArchive(responses: readonly { id: string; submittedAt: Date }[]): MemoryArchive {
+  let left = [...responses]
+  const archive: MemoryArchive = {
+    down: false,
+    onRemove: () => undefined,
+    responses() {
+      if (archive.down) throw new Error(archive.down === true ? 'il Modulo non risponde.' : archive.down)
+      return [...left]
+    },
+    remove(id) {
+      archive.onRemove(id)
+      left = left.filter((response) => response.id !== id)
+    },
+  }
+  return archive
 }

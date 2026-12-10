@@ -11,9 +11,25 @@ export type Rispondi = (nome: OfficeCall, argomento: unknown) => unknown
 export type Chiamata = { nome: OfficeCall; argomento: unknown }
 
 /**
+ * Ciò che `google.script.run` consegna davvero al success handler. Le proprietà a `null` di un oggetto non arrivano, a
+ * ogni livello: il 13–15/11/2026, dal vero, `lateByDays: null` di una scadenza è arrivata `undefined`, e la pagina ha
+ * scritto «In ritardo di undefined giorni». Negli array un valore che manca diventa `null`, come dice la guida di
+ * HtmlService; un `null` in cima resta `null`. Senza questo passaggio le prove vedrebbero i `null` che Google toglie.
+ */
+export function comeGoogle(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => (item === undefined ? null : comeGoogle(item)))
+  if (value === null || typeof value !== 'object') return value
+  const arrived: Record<string, unknown> = {}
+  for (const [name, item] of Object.entries(value))
+    if (item !== null && item !== undefined) arrived[name] = comeGoogle(item)
+  return arrived
+}
+
+/**
  * Serve la pagina come la serve HtmlService, con la riga viewport che aggiunge il motore, e la apre. Ogni altra
  * richiesta si ferma e finisce in `esterne`: la pagina non deve caricare niente da fuori. Se `rispondi` lancia un
- * errore, alla pagina arriva il suo failure handler, come quando Apps Script non risponde.
+ * errore, alla pagina arriva il suo failure handler, come quando Apps Script non risponde. Le risposte passano da
+ * `comeGoogle`: alla pagina arrivano senza le proprietà a `null`, come dal vero.
  */
 export async function apriSegreteria(page: Page, rispondi: Rispondi) {
   const chiamate: Chiamata[] = []
@@ -31,7 +47,7 @@ export async function apriSegreteria(page: Page, rispondi: Rispondi) {
   await page.exposeFunction('__bussolaRispondi', async (nome: OfficeCall, argomento: unknown) => {
     chiamate.push({ nome, argomento })
     try {
-      return { ok: await rispondi(nome, argomento) }
+      return { ok: comeGoogle(await rispondi(nome, argomento)) }
     } catch (error) {
       return { errore: error instanceof Error ? error.message : String(error) }
     }

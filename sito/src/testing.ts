@@ -1,20 +1,27 @@
 // Gli attrezzi delle prove della vetrina: le chiavi di Access finte, il KV finto e le istantanee, riservata e del
 // sito, con date contate da oggi. Non entra nella Function: la importano solo i test.
 import {
+  ENTRY_KEY,
+  LINKS_KEY,
   MEMBERS_KEY,
   RESERVED_KEY,
   romeDate,
   SITE_KEY,
   type Deadline,
+  type EntrySnapshot,
+  type LinksSnapshot,
   type MembersSnapshot,
   type ReservedCommitment,
   type ReservedSnapshot,
+  type SiteCommitment,
   type SiteLink,
   type SiteSnapshot,
 } from '@bussola/condiviso'
+import { generateSignedCookie } from 'hono/cookie'
 import { sign } from 'hono/jwt'
 import { vi } from 'vitest'
 import { sha256Hex } from './identity.ts'
+import { SESSION_COOKIE, sessionValue, type Session } from './session.ts'
 
 export const TEAM = 'rami.cloudflareaccess.com'
 export const AUD = 'aud-di-prova'
@@ -173,6 +180,9 @@ export const commitment = (
   substituteNumber: null,
   planned: null,
   spent: null,
+  progress: [],
+  deliveredOn: null,
+  closedOn: null,
   ...fields,
 })
 
@@ -269,6 +279,7 @@ export function reservedFixture(): ReservedSnapshot {
     version: 1,
     publishedAt: '2026-10-18T19:40:00.000Z',
     staleDays: 30,
+    officePageUrl: OFFICE_PAGE_URL,
     groups: [
       {
         id: 'GDL-comunicazione',
@@ -398,13 +409,20 @@ export function reservedFixture(): ReservedSnapshot {
   }
 }
 
+/** La pagina della segreteria inventata: la web app del motore. */
+export const OFFICE_PAGE_URL = 'https://script.google.com/a/macros/example.org/s/demo-segreteria/exec'
+
 export const OFFICE_URL = 'https://docs.google.com/forms/d/e/segreteria/viewform'
 
-/** L'istantanea del sito: i gruppi, gli incontri visibili ai soci, i link, le scadenze dei soci, il primo giorno. */
+/**
+ * L'istantanea del sito: i gruppi, gli incontri visibili ai soci, i link, le scadenze dei soci, il primo giorno e i
+ * cantieri aperti.
+ */
 export function siteFixture(): SiteSnapshot {
   return {
     version: 1,
     publishedAt: '2026-10-18T19:40:00.000Z',
+    staleDays: 30,
     officeUrl: OFFICE_URL,
     groups: [
       {
@@ -414,6 +432,8 @@ export function siteFixture(): SiteSnapshot {
         howToJoin: 'Scrivi alla segreteria.',
         whereWhen: 'Online, il primo lunedì del mese.',
         chatUrl: null,
+        // Senza referenti: «Voglio partecipare» non ha a chi scrivere.
+        hasReferentMail: false,
         referents: [],
       },
       {
@@ -423,6 +443,7 @@ export function siteFixture(): SiteSnapshot {
         howToJoin: 'Vieni a un incontro online: non serve iscriversi.',
         whereWhen: 'Online, un giovedì al mese alle 18:30.',
         chatUrl: 'https://chat.example.org/orti-e-suoli',
+        hasReferentMail: true,
         referents: [
           { name: 'Lia Prova', role: 'referente' },
           { name: null, role: 'co-referente' },
@@ -435,6 +456,7 @@ export function siteFixture(): SiteSnapshot {
         howToJoin: 'Scrivi alla segreteria: ti presentiamo al gruppo.',
         whereWhen: 'Online ogni due settimane, e in presenza agli scambi di semi.',
         chatUrl: null,
+        hasReferentMail: true,
         referents: [{ name: 'Teo Finto', role: 'referente' }],
       },
     ],
@@ -480,8 +502,113 @@ export function siteFixture(): SiteSnapshot {
       },
     ],
     commitments: [],
+    dues: { amount: 30, iban: 'IT60X0542811101000000123456' },
+    // Gli stessi cantieri aperti della Riservata, senza il Modulo per aggiornarli (T9).
+    projects: reservedFixture().projects.map((project) => ({
+      id: project.id,
+      groupId: project.groupId,
+      title: project.title,
+      stage: project.stage,
+      lastNews: project.lastNews,
+      nextStep: project.nextStep,
+      dueOn: project.dueOn,
+      updatedOn: project.updatedOn,
+      helpWanted: project.helpWanted,
+    })),
   }
 }
+
+/** Un impegno del sito (T10): la scheda vuota di un aperto, coi campi dati. */
+export const siteCommitment = (
+  fields: Partial<SiteCommitment> & Pick<SiteCommitment, 'id' | 'title'>,
+): SiteCommitment => ({
+  what: '',
+  forLabel: 'Comunicazione',
+  groupId: 'GDL-comunicazione',
+  status: 'open',
+  days: null,
+  until: null,
+  term: null,
+  pay: null,
+  fee: null,
+  assigneeNumber: null,
+  assigneeRole: '',
+  deliverables: '',
+  verifierRole: null,
+  proposerRole: null,
+  proposedOn: null,
+  coordinationOn: null,
+  ratifiedOn: daysAgo(30),
+  howToLeave: '',
+  howToRevoke: '',
+  progress: [],
+  deliveredOn: null,
+  ...fields,
+})
+
+/**
+ * Gli impegni della bacheca (T10): due aperti, uno col compenso che non si vede e uno che si vede; uno preso dal socio
+ * 101, quello di LINK_KEYS.member, e uno in corso del 56. Da passare in `site`, coi gruppi di siteFixture.
+ */
+export const siteCommitmentsFixture = (): SiteCommitment[] => [
+  siteCommitment({
+    id: 'IMP-0006',
+    title: 'Mappa dei semenzai',
+    what: 'Segnare sulla mappa i semenzai dei soci.\nUno per riga.',
+    forLabel: 'Orti e Suoli',
+    groupId: 'GDL-orti',
+    days: 5,
+    until: daysAgo(-60),
+    term: 'project',
+    pay: 'paid',
+    deliverables: 'La mappa, con almeno venti semenzai.',
+    verifierRole: 'Direttivo',
+    proposerRole: 'rappresentante',
+    proposedOn: daysAgo(40),
+    coordinationOn: daysAgo(35),
+    howToLeave: 'Con due settimane di preavviso.',
+    howToRevoke: 'Il Direttivo, sentito il Coordinamento.',
+  }),
+  siteCommitment({
+    id: 'IMP-0011',
+    title: 'Grafica del Raduno',
+    what: 'Preparare locandina e cartelli del Raduno.',
+    days: 3,
+    until: daysAgo(-50),
+    term: 'project',
+    pay: 'paid',
+    fee: 250,
+  }),
+  siteCommitment({
+    id: 'IMP-0007',
+    title: 'Banco dei semi agli scambi',
+    status: 'taken',
+    forLabel: 'Semi e Biodiversità',
+    groupId: 'GDL-semi',
+    days: 6,
+    term: 'ongoing',
+    pay: 'expenses',
+    ratifiedOn: daysAgo(60),
+    assigneeNumber: '101',
+    assigneeRole: 'una persona di Semi e Biodiversità',
+  }),
+  siteCommitment({
+    id: 'IMP-0008',
+    title: 'Verbali del Coordinamento',
+    status: 'ongoing',
+    forLabel: 'Coordinamento',
+    groupId: null,
+    days: 10,
+    term: 'ongoing',
+    pay: 'paid',
+    ratifiedOn: daysAgo(90),
+    assigneeNumber: '56',
+    assigneeRole: 'una persona della segreteria',
+  }),
+]
+
+/** L'istantanea del sito con gli impegni della bacheca. */
+export const siteWithCommitments = (): SiteSnapshot => ({ ...siteFixture(), commitments: siteCommitmentsFixture() })
 
 /** I numeri dei soci (da T4), con la riga dei rinnovi come in febbraio. */
 export function membersFixture(): MembersSnapshot {
@@ -514,30 +641,152 @@ export async function reservedWithOffice(): Promise<ReservedSnapshot> {
   return { ...snapshot, people: [...snapshot.people, office] }
 }
 
-/** Una pagina chiesta in locale come la persona con quella mail, con le tre istantanee in un KV finto. */
-export async function requestPage(
-  path: string,
-  email?: string,
-  data: { reserved?: ReservedSnapshot | null; site?: SiteSnapshot | null; members?: MembersSnapshot | null } = {},
-  kv?: MemoryKvNamespace,
-) {
+/** L'indirizzo di prova dei soci, uno dei due di MEMBERS_HOSTS: lì si entra col link personale, senza Access. */
+export const MEMBERS_HOST = 'bussola-soci.pages.dev'
+
+/** Il segreto inventato che firma il cookie dei soci nelle prove. */
+export const SESSION_SECRET = 'segreto inventato, solo per le prove'
+
+/** L'indirizzo e il segreto inventati della porta di servizio, per «Mandami un nuovo link»: da passare in `vars`. */
+export const DOOR_VARS = {
+  PORTA_URL: 'https://script.google.com/macros/s/porta-finta/exec',
+  PORTA_SECRET: 'segreto inventato della porta, solo per le prove',
+} as const
+
+/**
+ * Le chiavi inventate dei link personali: in regola, il rappresentante di Orti e Suoli che entra da socio, da
+ * rinnovare, fuori dall'elenco degli ingressi, con l'ultimo giorno passato ieri, un link scaduto e uno ritirato (che
+ * fra le impronte non c'è).
+ */
+export const LINK_KEYS = {
+  member: `${'0'.repeat(30)}01`,
+  rep: `${'0'.repeat(30)}02`,
+  renewing: `${'0'.repeat(30)}03`,
+  lapsed: `${'0'.repeat(30)}04`,
+  overdue: `${'0'.repeat(30)}05`,
+  expired: `${'0'.repeat(30)}06`,
+  retired: `${'0'.repeat(30)}07`,
+} as const
+
+/** Il 31/3 dell'anno prossimo: fin lì entra chi è in regola. */
+export const graceEnd = () => `${Number(daysAgo(0).slice(0, 4)) + 1}-03-31`
+
+/** L'elenco degli ingressi: il socio 101, il 34 (rappresentante nella Riservata), il 102 ancora per 30 giorni. */
+export function entryFixture(): EntrySnapshot {
+  return {
+    version: 1,
+    publishedAt: '2026-10-18T19:40:00.000Z',
+    members: [
+      { memberNumber: '101', until: graceEnd(), linkVersion: 2 },
+      { memberNumber: '34', until: graceEnd(), linkVersion: 0 },
+      { memberNumber: '102', until: daysAgo(-30), linkVersion: 0 },
+      { memberNumber: '104', until: daysAgo(1), linkVersion: 0 },
+    ],
+  }
+}
+
+/** Le impronte dei link di LINK_KEYS; il link ritirato non c'è, quello scaduto lo è da ieri. */
+export async function linksFixture(): Promise<LinksSnapshot> {
+  // La versione dei link è quella di entryFixture: il 101 ha ritirato dei link, gli altri mai.
+  const link = async (key: string, memberNumber: string, expiresOn = daysAgo(-700)) => ({
+    fingerprint: await sha256Hex(key),
+    memberNumber,
+    expiresOn,
+    linkVersion: memberNumber === '101' ? 2 : 0,
+  })
+  return {
+    version: 1,
+    publishedAt: '2026-10-18T19:40:00.000Z',
+    links: [
+      await link(LINK_KEYS.member, '101'),
+      await link(LINK_KEYS.rep, '34'),
+      await link(LINK_KEYS.renewing, '102'),
+      await link(LINK_KEYS.lapsed, '103'),
+      await link(LINK_KEYS.overdue, '104'),
+      await link(LINK_KEYS.expired, '101', daysAgo(1)),
+    ],
+  }
+}
+
+export type PageData = {
+  reserved?: ReservedSnapshot | null
+  site?: SiteSnapshot | null
+  members?: MembersSnapshot | null
+  entry?: EntrySnapshot | null
+  links?: LinksSnapshot | null
+  /** Le altre variabili di wrangler.jsonc, oltre a quelle di Access: per esempio BETA_FEEDBACK_URL. */
+  vars?: Record<string, string>
+  /** Un indirizzo vero al posto di localhost: lì la mail di prova non conta. */
+  host?: string
+  /** L'intestazione Cookie, com'è: `nome=valore`. */
+  cookie?: string
+  /** Una POST di un modulo della stessa pagina, coi suoi campi. */
+  form?: Record<string, string>
+  /** Altre intestazioni: per esempio `Origin`, per una POST che arriva da un altro sito. */
+  headers?: Record<string, string>
+}
+
+/**
+ * Una pagina chiesta in locale come la persona con quella mail, o su `host` senza mail, con le istantanee in un KV
+ * finto. Il segreto del cookie dei soci c'è sempre; per toglierlo, `vars: { SESSION_SECRET: '' }`.
+ */
+export async function requestPage(path: string, email?: string, data: PageData = {}, kv?: MemoryKvNamespace) {
   const { default: app } = await import('./index.tsx')
   const reserved = data.reserved === undefined ? reservedFixture() : data.reserved
   const site = data.site === undefined ? siteFixture() : data.site
   const members = data.members === undefined ? membersFixture() : data.members
+  const entry = data.entry === undefined ? entryFixture() : data.entry
+  const links = data.links === undefined ? await linksFixture() : data.links
   const values = {
     ...(reserved && { [RESERVED_KEY]: reserved }),
     ...(site && { [SITE_KEY]: site }),
     ...(members && { [MEMBERS_KEY]: members }),
+    ...(entry && { [ENTRY_KEY]: entry }),
+    ...(links && { [LINKS_KEY]: links }),
   }
   const store = kv ?? memoryKvNamespace()
   for (const [key, value] of Object.entries(values)) store.store.set(key, { value: JSON.stringify(value), ttl: null })
+  const origin = data.host ? `https://${data.host}` : 'http://localhost:8788'
   const res = await app.request(
-    `http://localhost:8788${path}`,
-    { headers: email ? { 'X-Bussola-Prova-Mail': email } : {} },
-    testEnv(values, AUD, store),
+    `${origin}${path}`,
+    {
+      ...(data.form && { method: 'POST', body: new URLSearchParams(data.form) }),
+      headers: {
+        ...(email && { 'X-Bussola-Prova-Mail': email }),
+        ...(data.cookie && { Cookie: data.cookie }),
+        ...(data.form && { Origin: origin }),
+        ...data.headers,
+      },
+    },
+    { ...testEnv(values, AUD, store), SESSION_SECRET, ...data.vars },
   )
   return { res, html: await res.text() }
+}
+
+/** Una pagina chiesta sull'indirizzo dei soci, col cookie dato (se c'è). */
+export const requestMembersPage = (path: string, cookie?: string, data: PageData = {}, kv?: MemoryKvNamespace) =>
+  requestPage(path, undefined, { host: MEMBERS_HOST, ...(cookie && { cookie }), ...data }, kv)
+
+/** Il cookie che una risposta mette, com'è scritto in `Set-Cookie`, e la sua parte `nome=valore` da rimandare. */
+export function setCookieOf(res: Response) {
+  const header = res.headers.getSetCookie()[0] ?? ''
+  return { header, pair: header.split(';')[0] ?? '' }
+}
+
+/** Il cookie di chi entra dal link con quella chiave, sull'indirizzo dei soci: due tocchi, come una persona. */
+export async function enterWith(key: string = LINK_KEYS.member, data: PageData = {}): Promise<string> {
+  const { res } = await requestMembersPage('/entra', undefined, { ...data, form: { t: key } })
+  return setCookieOf(res).pair
+}
+
+/** Un cookie dei soci firmato qui, con dentro ciò che si vuole: per provare quelli vecchi o con un'altra firma. */
+export async function signedSession(session: Session, secret = SESSION_SECRET): Promise<string> {
+  const cookie = await generateSignedCookie(SESSION_COOKIE, sessionValue(session), secret, {
+    prefix: 'host',
+    path: '/',
+    secure: true,
+  })
+  return cookie.split(';')[0] ?? ''
 }
 
 /** Il testo di una pagina, senza i tag: per cercare le frasi come le legge una persona. */

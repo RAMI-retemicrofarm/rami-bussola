@@ -17,6 +17,21 @@ import {
 const snapshot: SiteSnapshot = {
   version: 1,
   publishedAt: '2026-10-31T10:00:00.000Z',
+  staleDays: 45,
+  dues: { amount: 30, iban: 'IT60X0542811101000000123456' },
+  projects: [
+    {
+      id: 'CAN-0001',
+      groupId: 'semi',
+      title: 'Banca dei semi',
+      stage: 'ongoing',
+      lastNews: 'Raccolte quaranta varietà.',
+      nextStep: 'Il catalogo.',
+      dueOn: '2026-12-15',
+      updatedOn: '2026-10-20',
+      helpWanted: '',
+    },
+  ],
   officeUrl: 'https://docs.google.com/forms/d/e/segreteria/viewform',
   groups: [
     {
@@ -26,6 +41,7 @@ const snapshot: SiteSnapshot = {
       howToJoin: 'Vieni a un incontro.',
       whereWhen: 'Online, il primo giovedì del mese.',
       chatUrl: 'https://chat.example.org/orti',
+      hasReferentMail: true,
       referents: [
         { name: 'Lia Prova', role: 'referente' },
         { name: null, role: 'co-referente' },
@@ -58,6 +74,16 @@ const snapshot: SiteSnapshot = {
       fee: null,
       assigneeNumber: '34',
       assigneeRole: 'una persona di Semi e Biodiversità',
+      deliverables: '',
+      verifierRole: 'Direttivo',
+      proposerRole: null,
+      proposedOn: null,
+      coordinationOn: '2026-08-20',
+      ratifiedOn: '2026-09-01',
+      howToLeave: 'Con un mese di preavviso.',
+      howToRevoke: '',
+      progress: [{ on: '2026-11-02', text: 'Il banco c’era allo scambio di ottobre.' }],
+      deliveredOn: null,
     },
   ],
 }
@@ -72,6 +98,50 @@ describe('parseSiteSnapshot', () => {
     expect(parseSiteSnapshot({ ...snapshot, commitments: [...commitments, proposed, closed] })?.commitments).toEqual(
       commitments,
     )
+  })
+
+  it('un’istantanea di prima di T9 si legge senza cantieri', () => {
+    const { projects, ...before } = snapshot
+    expect(projects).toHaveLength(1)
+    expect(parseSiteSnapshot(before)?.projects).toEqual([])
+    expect(parseSiteSnapshot({ ...snapshot, projects: 'nessuno' })).toBeNull()
+  })
+
+  it('i giorni per «fermo» sono un intero da 1 in su', () => {
+    expect(parseSiteSnapshot(snapshot)?.staleDays).toBe(45)
+    expect(parseSiteSnapshot({ ...snapshot, staleDays: 1 })?.staleDays).toBe(1)
+  })
+
+  it('un’istantanea di prima del campo, o con dei giorni che non lo sono, si legge con 30', () => {
+    const { staleDays, ...before } = snapshot
+    expect(staleDays).not.toBe(30)
+    expect(parseSiteSnapshot(before)?.staleDays).toBe(30)
+    for (const wrong of [0, -3, 7.5, '45', null, Number.NaN])
+      expect(parseSiteSnapshot({ ...snapshot, staleDays: wrong })?.staleDays).toBe(30)
+  })
+
+  it('i cantieri dei soci sono solo quelli aperti, e senza il Modulo per aggiornarli', () => {
+    const [project] = snapshot.projects
+    const withForm = { ...project, updateUrl: 'https://docs.google.com/forms/d/e/x/viewform?entry.1=CODICE' }
+    const closed = { ...project, id: 'CAN-0002', stage: 'closed' }
+    const broken = { ...project, id: 'CAN-0003', title: 7 }
+    const undated = { ...project, id: 'CAN-0004', dueOn: '15/12/2026', updatedOn: '' }
+    expect(parseSiteSnapshot({ ...snapshot, projects: [withForm, closed, broken, undated] })?.projects).toEqual([
+      project,
+      { ...project, id: 'CAN-0004', dueOn: null, updatedOn: null },
+    ])
+  })
+
+  it('come si paga la quota: importo e IBAN; senza, o con un IBAN che non lo è, non c’è', () => {
+    const { dues, ...before } = snapshot
+    expect(parseSiteSnapshot(before)?.dues).toBeNull()
+    expect(parseSiteSnapshot({ ...snapshot, dues: null })?.dues).toBeNull()
+    expect(
+      parseSiteSnapshot({ ...snapshot, dues: { ...dues, iban: 'IT60 X054 2811 1010 0000 0123 456' } })?.dues,
+    ).toBeNull()
+    expect(parseSiteSnapshot({ ...snapshot, dues: { ...dues, iban: 'chiedi alla segreteria' } })?.dues).toBeNull()
+    expect(parseSiteSnapshot({ ...snapshot, dues: { ...dues, amount: 0 } })?.dues).toBeNull()
+    expect(parseSiteSnapshot({ ...snapshot, dues: { ...dues, holder: 'x' } })?.dues).toEqual(dues)
   })
 
   it('accetta l’istantanea scritta dal motore', () => {
@@ -98,6 +168,15 @@ describe('parseSiteSnapshot', () => {
 
   it('un referente senza consenso resta solo col ruolo', () => {
     expect(parseSiteSnapshot(snapshot)?.groups[0]?.referents[1]).toEqual({ name: null, role: 'co-referente' })
+  })
+
+  it('se il GdL ha un referente con la mail è un sì o un no; un altro valore vale no, e il GdL resta', () => {
+    expect(parseSiteSnapshot(snapshot)?.groups[0]?.hasReferentMail).toBe(true)
+    for (const hasReferentMail of [false, 'sì', 1, null, undefined]) {
+      const parsed = parseSiteSnapshot({ ...snapshot, groups: [{ ...snapshot.groups[0], hasReferentMail }] })
+      expect(parsed?.groups).toHaveLength(1)
+      expect(parsed?.groups[0]?.hasReferentMail).toBe(false)
+    }
   })
 })
 

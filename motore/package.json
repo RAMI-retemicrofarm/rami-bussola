@@ -5,7 +5,8 @@
   "scripts": {
     "build": "node build.ts",
     "seed:local": "node scripts/seed-local.ts",
-    "seed:anteprima": "node scripts/seed-local.ts --remote"
+    "seed:anteprima": "node scripts/seed-local.ts --remote",
+    "segreto": "node scripts/door-secret.ts"
   },
   "dependencies": {
     "@bussola/condiviso": "*"

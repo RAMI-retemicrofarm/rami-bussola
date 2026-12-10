@@ -7,11 +7,14 @@ import {
   normalizeEmail,
   saltKey,
   USAGE_TTL_SECONDS,
+  usageArea,
   usageKey,
   usageMonth,
   type Month,
   type UsageArea,
 } from '@bussola/condiviso'
+import type { Context } from 'hono'
+import { loadReserved } from './identity.ts'
 
 export type UsageIdentity = { memberNumber: string | null; email: string }
 
@@ -58,3 +61,38 @@ export async function count(
   if ((await kv.get(key)) === null) await kv.put(key, '1', { expirationTtl: USAGE_TTL_SECONDS })
   return key
 }
+
+/**
+ * Conta il socio entrato dal suo link nell'area soci, una volta al mese, col numero socio (T9). Chi è una Persona
+ * della Riservata conta già su pages.dev, e qui no: per saperlo serve l'istantanea riservata, che si legge solo quando
+ * la chiave del mese non c'è ancora, e resta qui dentro, senza arrivare alla pagina. Restituisce la chiave, o null se
+ * il socio non si conta.
+ */
+export async function countMember(memberNumber: string, now: Date, kv: KVNamespace): Promise<string | null> {
+  const month = usageMonth(now)
+  const fingerprint = await usageFingerprint({ memberNumber, email: '' }, await monthSalt(kv, month))
+  if (!fingerprint) return null
+  const key = usageKey(month, 'soci', fingerprint)
+  if ((await kv.get(key)) !== null) return key
+  const people = (await loadReserved(kv))?.people ?? []
+  const person = people.find((candidate) => candidate.memberNumber === memberNumber) ?? null
+  if (usageArea(person, 'soci') === null) return null
+  await kv.put(key, '1', { expirationTtl: USAGE_TTL_SECONDS })
+  return key
+}
+
+/**
+ * Un lavoro che non ferma mai la pagina, e che se fallisce tace: il conto dell'uso, la chiamata alla porta di
+ * «Mandami un nuovo link». Su Pages gira dopo la risposta; nelle prove, che non hanno il contesto di Workers, prima.
+ */
+export async function afterResponse(c: Context, work: Promise<unknown>): Promise<void> {
+  const quiet = work.catch(() => null)
+  try {
+    c.executionCtx.waitUntil(quiet)
+  } catch {
+    await quiet
+  }
+}
+
+/** Il conto dell'uso dopo la risposta: se KV non risponde, quella visita non si conta. */
+export const countLater = afterResponse

@@ -1,15 +1,59 @@
-// L'informativa della Bussola, una sola per tutto il sito, e la pagina del dominio dei soci finché l'entrata dei
-// soci non c'è. Il testo lo conferma il segretario prima che si carichi l'anagrafica vera: finché non l'ha fatto, la
-// pagina lo dice in cima. Ciò che le fonti non dicono sta fra parentesi quadre, ben visibile.
-import { RESERVED_ORIGIN } from './security.ts'
+// L'informativa della Bussola, una sola per tutto il sito. Il testo lo conferma il segretario prima che si carichi
+// l'anagrafica vera: finché non l'ha fatto, la pagina lo dice in cima. Ciò che le fonti non dicono sta fra parentesi
+// quadre, ben visibile.
 
-/** Diventa true quando il segretario conferma il testo; insieme si aggiorna la data della versione. */
-export const PRIVACY_CONFIRMED = false
-export const PRIVACY_VERSION = '2026-10-20'
+/**
+ * Vero da quando il segretario ha confermato il testo (25/11/2026); la scritta «Bozza» l'ha tolta il titolare il 29/11.
+ * La data della versione cambia ogni volta che cambia il testo; un testo nuovo da confermare rimette `false`.
+ */
+export const PRIVACY_CONFIRMED = true
+export const PRIVACY_VERSION = '2026-11-29'
 
-const CONTACT = 'segreteria@retemicrofarm.it'
+/** La casella della segreteria: è l'indirizzo pubblico dell'associazione, non quello di una persona. */
+export const CONTACT = 'segreteria@retemicrofarm.it'
 
 const versionFormat = new Intl.DateTimeFormat('it-IT', { dateStyle: 'long', timeZone: 'UTC' })
+
+/**
+ * Le otto parti, nell'ordine della pagina: l'indice in cima e i titoli si scrivono da qui, così non si separano. Gli
+ * `id` restano quelli che altri link possono già usare (`#chi`, `#tempi`, `#diritti`).
+ */
+const PARTS = {
+  chi: 'Chi tratta i tuoi dati',
+  dati: 'Quali dati e perché',
+  base: 'Su cosa si basa',
+  dove: 'Dove stanno',
+  cookie: 'Cookie e memoria del telefono',
+  tempi: 'Quanto li teniamo',
+  diritti: 'I tuoi diritti',
+  gennaio: 'Da gennaio, per i soci',
+} as const
+
+/** L'indice delle parti (pezzo 21 di `docs/design/componenti.md`): la pagina è lunga, e sul telefono si scorre tanto. */
+function Index() {
+  const parts = Object.entries(PARTS)
+  return (
+    <nav class="salti indice" id="indice" aria-labelledby="indice-titolo">
+      <p class="gruppo" id="indice-titolo">
+        In questa pagina · {parts.length}
+      </p>
+      <ol>
+        {parts.map(([id, title]) => (
+          <li>
+            <a href={`#${id}`}>{title}</a>
+          </li>
+        ))}
+      </ol>
+    </nav>
+  )
+}
+
+/** In fondo a ogni parte: chi ha saltato a una parte torna all'indice senza risalire a mano. */
+const BackToIndex = () => (
+  <a class="torna" href="#indice">
+    <span aria-hidden="true">↑ </span>Torna all’indice
+  </a>
+)
 
 export function PrivacyPage({
   confirmed = PRIVACY_CONFIRMED,
@@ -27,14 +71,9 @@ export function PrivacyPage({
         dei Gruppi di Lavoro (GdL), le scadenze, le delibere e le quote. Vale per tutta la Bussola.
       </p>
       <p class="piccolo">Versione del {versionFormat.format(new Date(`${version}T00:00:00Z`))}.</p>
-      {/* I salti alle tre parti che si cercano di più: la pagina è lunga, e sul telefono si scorre tanto. */}
-      <nav class="salti" aria-label="Su questa pagina">
-        <a href="#diritti">I tuoi diritti</a>
-        <a href="#tempi">Quanto li teniamo</a>
-        <a href="#chi">Chi tratta i tuoi dati</a>
-      </nav>
+      <Index />
 
-      <h2 id="chi">Chi tratta i tuoi dati</h2>
+      <h2 id="chi">{PARTS.chi}</h2>
       <p>
         Il titolare del trattamento è RAMI, Rete Agroecologica Microfarm Italia APS, con sede in via Ernesto Rossi 20,
         00155 Roma, codice fiscale 17878191000.
@@ -43,8 +82,9 @@ export function PrivacyPage({
       <a class="btn sec" href={`mailto:${CONTACT}`}>
         Scrivi a {CONTACT}
       </a>
+      <BackToIndex />
 
-      <h2>Quali dati e perché</h2>
+      <h2 id="dati">{PARTS.dati}</h2>
       <ul>
         <li>
           <b>Se sei socio o socia</b>: i dati del libro soci (numero, nome, cognome, tipo di socio, data di ammissione
@@ -69,8 +109,9 @@ export function PrivacyPage({
         </li>
       </ul>
       <p>Del sito non teniamo registri delle visite.</p>
+      <BackToIndex />
 
-      <h2>Su cosa si basa</h2>
+      <h2 id="base">{PARTS.base}</h2>
       <ul>
         <li>
           Per i soci, il rapporto associativo e gli obblighi di legge, come il libro soci e le scritture contabili.
@@ -81,8 +122,9 @@ export function PrivacyPage({
         </li>
         <li>Per il nome e il ruolo dei referenti, il consenso, che puoi ritirare quando vuoi.</li>
       </ul>
+      <BackToIndex />
 
-      <h2>Dove stanno</h2>
+      <h2 id="dove">{PARTS.dove}</h2>
       <ul>
         <li>
           <b>Su Google</b>, nel Drive di RAMI: l’anagrafica, le quote e i pagamenti, in un Foglio dell’account della
@@ -109,8 +151,9 @@ export function PrivacyPage({
         Più avanti la Bussola farà una copia di sicurezza cifrata dei dati su Backblaze, passando da GitHub. Prima di
         accenderla aggiorneremo questa informativa, con dove sta la copia e chi la fa.
       </p>
+      <BackToIndex />
 
-      <h2>Cookie e memoria del telefono</h2>
+      <h2 id="cookie">{PARTS.cookie}</h2>
       <p>Usiamo solo cookie tecnici, che servono a far funzionare la Bussola: per questo non c’è un banner.</p>
       <ul>
         <li>
@@ -130,8 +173,9 @@ export function PrivacyPage({
           <b>Nella pagina della segreteria</b>, chi la sta usando, salvato sul dispositivo.
         </li>
       </ul>
+      <BackToIndex />
 
-      <h2 id="tempi">Quanto li teniamo</h2>
+      <h2 id="tempi">{PARTS.tempi}</h2>
       <ul>
         <li>
           Chi esce dall’associazione: restano i dati del libro soci, come chiede la legge; mail e telefono si cancellano
@@ -153,8 +197,9 @@ export function PrivacyPage({
           di sicurezza, ciò che cancelliamo sparirà anche dalle copie entro 90 giorni.
         </li>
       </ul>
+      <BackToIndex />
 
-      <h2 id="diritti">I tuoi diritti</h2>
+      <h2 id="diritti">{PARTS.diritti}</h2>
       <p>Puoi chiedere di:</p>
       <ul>
         <li>vedere i tuoi dati e averne una copia (accesso);</li>
@@ -171,8 +216,9 @@ export function PrivacyPage({
       <a class="btn sec" href="https://www.garanteprivacy.it">
         Il sito del Garante
       </a>
+      <BackToIndex />
 
-      <h2>Da gennaio, per i soci</h2>
+      <h2 id="gennaio">{PARTS.gennaio}</h2>
       <p>
         A gennaio la Bussola si apre ai soci. Riceverai per mail un link personale per entrare, che vale al più 24 mesi:
         di quel link teniamo solo un’impronta. Poi il telefono si ricorda di te con il cookie di sessione, che vale
@@ -182,29 +228,7 @@ export function PrivacyPage({
         Se chiederai di partecipare a un GdL, la richiesta arriverà per mail al referente del gruppo. Se ti candiderai
         per un impegno, la candidatura arriverà a chi l’ha proposto, in copia alla segreteria.
       </p>
-    </>
-  )
-}
-
-/** Il dominio dei soci, finché l'entrata dei soci non c'è: nessun dato, due strade e a chi scrivere. */
-export function SoonPage() {
-  return (
-    <>
-      <h1>La Bussola dei soci apre a gennaio.</h1>
-      <p class="sub">Intanto puoi leggere come useremo i tuoi dati.</p>
-      <a class="btn sec" href="/privacy">
-        Come usiamo i dati dei soci
-      </a>
-      <p class="dopo-tasto">Sei del Direttivo, del Coordinamento o della segreteria?</p>
-      <a class="btn sec" href={RESERVED_ORIGIN}>
-        Vai alla Riservata
-      </a>
-      {/* L'indirizzo a parte: dentro il tasto, su iPhone andava a capo a metà; qui va a capo solo con lo zoom. */}
-      <p class="small">L’indirizzo è rami-bussola.pages.dev.</p>
-      <p class="dopo-tasto">Domande?</p>
-      <a class="btn sec" href={`mailto:${CONTACT}`}>
-        Scrivi a {CONTACT}
-      </a>
+      <BackToIndex />
     </>
   )
 }

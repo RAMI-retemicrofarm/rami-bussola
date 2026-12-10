@@ -6,7 +6,9 @@ import {
   daysBetween,
   isPublicStatus,
   isDriveUrl,
+  isIban,
   isLinkUrl,
+  isOfficePageUrl,
   isLocalDateTime,
   isMeetUrl,
   lateDutiesYears,
@@ -20,23 +22,34 @@ import {
   type ReservedIssue,
   type ReservedResolution,
   type ReservedSnapshot,
+  type Role,
   type SiteCommitment,
+  type SiteDues,
   type SiteSnapshot,
   type WorkStage,
 } from '@bussola/condiviso'
-import { commitmentBudget, type CommitmentRow } from './commitments.ts'
-import type {
-  DeadlineRow,
-  FirstDayRow,
-  GroupRow,
-  LinkRow,
-  MeetingRow,
-  PersonRow,
-  ProjectRow,
-  ReferentRow,
-  Settings,
+import {
+  commitmentBudget,
+  deliveredOnOf,
+  progressOf,
+  type CommitmentRow,
+  type DeliveryRow,
+  type ProgressRow,
+} from './commitments.ts'
+import {
+  isJoinGroupId,
+  type DeadlineRow,
+  type FirstDayRow,
+  type GroupRow,
+  type LinkRow,
+  type MeetingRow,
+  type PersonRow,
+  type ProjectRow,
+  type ReferentRow,
+  type Settings,
 } from './content.ts'
-import { prefilledUrl, projectLabel, type PrefillLinks } from './form.ts'
+import { isProjectId, prefilledUrl, projectLabel, type PrefillLinks } from './form.ts'
+import { contactIn, hasEmail } from './personal-data.ts'
 
 export type ReservedContent = Omit<ReservedSnapshot, 'publishedAt'>
 export type SiteContent = Omit<SiteSnapshot, 'publishedAt'>
@@ -62,6 +75,9 @@ export type SnapshotSheets = {
   /** Da T6: la scheda «Impegni» letta, e il link del Modulo «Proponi un impegno». */
   commitments: CommitmentRow[]
   commitmentFormUrl: string | null
+  /** Da T10: «A che punto sono» e «Consegne», lette (commitments.ts); vuote se le schede non ci sono ancora. */
+  progressNotes: ProgressRow[]
+  deliveries: DeliveryRow[]
 }
 
 /** Le due istantanee dalle stesse schede, lo stesso giorno. */
@@ -82,14 +98,56 @@ function meetingsAhead(meetings: readonly MeetingRow[], today: CalendarDate): Me
     .sort(byKey((meeting) => `${meeting.startsAt} ${meeting.groupId} ${meeting.meetUrl}`))
 }
 
+/** I ruoli a parole, come li scrive la Riservata nella scheda di un impegno (sito/src/impegni.tsx, `memberText`). */
+const ROLE_WORDS: Record<Role, string> = {
+  board: 'Direttivo',
+  rep: 'rappresentante',
+  office: 'segreteria',
+  keeper: 'cura della Bussola',
+}
+
+/**
+ * Chi verifica o chi propone, per il sito: il testo che la Riservata mostra per quel numero socio, senza il numero
+ * («Direttivo, segreteria»). Null se il numero non c'è fra le Persone della Riservata, o se lì non ha ruoli: senza il
+ * numero non resterebbe niente da dire.
+ */
+function roleText(memberNumber: string | null, people: readonly PersonRow[]): string | null {
+  if (!memberNumber) return null
+  // Lo stesso numero su più righe, con mail diverse, è la stessa persona: i ruoli di tutte, una volta sola.
+  const roles = [
+    ...new Set(people.filter((person) => person.memberNumber === memberNumber).flatMap((person) => person.roles)),
+  ]
+  return roles.length ? roles.map((role) => ROLE_WORDS[role]).join(', ') : null
+}
+
 /**
  * Sul sito un impegno esce solo ratificato, con la data, e aperto, preso, in corso o consegnato: il cartamodello vuole
  * «gli impegni aperti e presi», e i chiusi restano nella Riservata. Chi l'ha preso c'è come numero socio, che serve
  * alla Function per i suoi tasti, e come GdL o ruolo, mai col nome; la cifra del compenso solo se «si vede ai soci».
+ * Da T10 la scheda in sette blocchi: chi verifica e chi propone solo col ruolo, mai col numero, il nome o la mail.
  */
-function siteCommitments(commitments: readonly CommitmentRow[]): SiteCommitment[] {
+/** Ciò che le schede della porta dicono di un impegno: le note già pulite, al più 10, e il giorno della consegna. */
+type PortRows = { progressNotes?: readonly ProgressRow[]; deliveries?: readonly DeliveryRow[] }
+
+/** Le note e la consegna valgono da «preso» in poi: un impegno tornato «aperto», dopo una revoca, non porta quelle di
+ * chi lo aveva prima. */
+const AFTER_TAKEN: ReadonlySet<string> = new Set(['taken', 'ongoing', 'delivered', 'closed'])
+
+const portFields = (id: string, status: string, rows: PortRows) =>
+  AFTER_TAKEN.has(status)
+    ? { progress: progressOf(id, rows.progressNotes ?? []), deliveredOn: deliveredOnOf(id, rows.deliveries ?? []) }
+    : { progress: [], deliveredOn: null }
+
+function siteCommitments(
+  commitments: readonly CommitmentRow[],
+  people: readonly PersonRow[],
+  rows: PortRows,
+): SiteCommitment[] {
   return commitments
-    .filter((commitment) => commitment.ratifiedOn !== null && isPublicStatus(commitment.status))
+    .filter(
+      (commitment): commitment is CommitmentRow & { ratifiedOn: CalendarDate } =>
+        commitment.ratifiedOn !== null && isPublicStatus(commitment.status),
+    )
     .sort(byKey((commitment) => commitment.id))
     .map((commitment) => ({
       id: commitment.id,
@@ -105,6 +163,15 @@ function siteCommitments(commitments: readonly CommitmentRow[]): SiteCommitment[
       fee: commitment.feeVisible ? commitment.fee : null,
       assigneeNumber: commitment.status === 'open' ? null : commitment.assigneeNumber,
       assigneeRole: commitment.assigneeRole,
+      deliverables: commitment.deliverables,
+      verifierRole: roleText(commitment.verifierNumber, people),
+      proposerRole: roleText(commitment.proposedBy, people),
+      proposedOn: commitment.proposedOn,
+      coordinationOn: commitment.coordinationOn,
+      ratifiedOn: commitment.ratifiedOn,
+      howToLeave: commitment.howToLeave,
+      howToRevoke: commitment.howToRevoke,
+      ...portFields(commitment.id, commitment.status, rows),
     }))
 }
 
@@ -116,6 +183,7 @@ function reservedCommitments(
   commitments: readonly CommitmentRow[],
   budget: ReservedBudget,
   today: CalendarDate,
+  rows: PortRows,
 ): ReservedCommitment[] {
   const year = Number(today.slice(0, 4))
   return commitments
@@ -151,6 +219,8 @@ function reservedCommitments(
       assigneeRole: commitment.assigneeRole,
       substituteNumber: commitment.substituteNumber,
       ...commitmentBudget(commitment, budget.lines),
+      ...portFields(commitment.id, commitment.status, rows),
+      closedOn: commitment.closedOn,
     }))
 }
 
@@ -169,11 +239,21 @@ export function buildSiteSnapshot(input: {
   firstDay: FirstDayRow[]
   /** Da T6; senza, nessun impegno. */
   commitments?: CommitmentRow[]
+  /** Da T10: le Persone della Riservata, per il ruolo di chi verifica e di chi propone; senza, nessun ruolo. */
+  people?: PersonRow[]
+  /** Da T10: le note di «A che punto sono» e le consegne; senza, nessuna. */
+  progressNotes?: ProgressRow[]
+  deliveries?: DeliveryRow[]
+  /** Da T9; senza, nessun cantiere. */
+  projects?: ProjectRow[]
+  /** Da T9: come si paga la quota, dalle Impostazioni della segreteria; senza, non c'è. */
+  dues?: SiteDues | null
   today: CalendarDate
 }): SiteContent {
   const { today } = input
   return {
     version: 1,
+    staleDays: input.settings.staleDays,
     officeUrl: input.settings.officeUrl,
     groups: [...input.groups]
       .sort((a, b) => a.name.localeCompare(b.name, 'it') || (a.id < b.id ? -1 : 1))
@@ -184,6 +264,10 @@ export function buildSiteSnapshot(input: {
         howToJoin: group.howToJoin,
         whereWhen: group.whereWhen,
         chatUrl: group.chatUrl,
+        // Solo per un id che «Voglio partecipare» accetta: con un altro la pagina dice di scrivere alla segreteria.
+        hasReferentMail:
+          isJoinGroupId(group.id) &&
+          input.referents.some((referent) => referent.groupId === group.id && referent.hasMail),
         referents: input.referents
           .filter((referent) => referent.groupId === group.id)
           .map((referent) => ({
@@ -205,8 +289,64 @@ export function buildSiteSnapshot(input: {
       .sort(byKey((deadline) => `${deadline.dueOn} ${deadline.id}`))
       .map((deadline) => ({ id: deadline.id, what: deadline.what, kind: deadline.kind, dueOn: deadline.dueOn })),
     firstDay: input.firstDay.map((step) => ({ title: step.title, text: step.text, url: step.url })),
-    commitments: siteCommitments(input.commitments ?? []),
+    commitments: siteCommitments(input.commitments ?? [], input.people ?? [], input),
+    projects: openProjects(input.projects ?? []),
+    dues: input.dues ?? null,
   }
+}
+
+/**
+ * I cantieri aperti, coi campi che vedono tutti quelli che entrano. Il Modulo per aggiornarli porta il codice del
+ * gruppo: lo aggiunge solo l'istantanea riservata, e in quella del sito non ha posto nella lista ammessa.
+ */
+function openProjects(projects: readonly ProjectRow[]) {
+  return projects
+    .filter((project): project is ProjectRow & { stage: WorkStage } => project.stage !== 'closed')
+    .sort(byKey((project) => project.id))
+    .map((project) => ({
+      id: project.id,
+      groupId: project.groupId,
+      title: project.title,
+      stage: project.stage,
+      lastNews: project.lastNews,
+      nextStep: project.nextStep,
+      dueOn: project.dueOn,
+      updatedOn: project.updatedOn,
+      helpWanted: project.helpWanted,
+    }))
+}
+
+/** Le colonne di «Cantieri» che vanno sul sito come testo libero, coi loro nomi nel Foglio. */
+const PROJECT_TEXTS = {
+  title: 'titolo',
+  lastNews: 'ultima novità',
+  nextStep: 'prossimo passo',
+  helpWanted: 'serve aiuto',
+} as const
+
+/** Un cantiere tolto dal sito: il codice, la colonna e il problema. Mai il testo, che è proprio ciò che non deve uscire. */
+export type RemovedProject = { id: string; column: string; problem: string }
+
+/**
+ * I cantieri aperti con una mail o un telefono scritti a mano nel Foglio escono dal solo sito, e gli altri vanno (deciso
+ * il 22/11): un cantiere non ferma la pagina di tutti i soci. La Riservata li tiene e si ferma ancora, e il controllo
+ * sulla lista ammessa resta l'ultima difesa. Lo stesso riconoscimento dei Moduli e dell'istantanea (personal-data.ts).
+ */
+export function withoutContacts(projects: readonly ProjectRow[]): {
+  projects: ProjectRow[]
+  removed: RemovedProject[]
+} {
+  const removed: RemovedProject[] = []
+  const kept = projects.filter((project) => {
+    if (project.stage === 'closed') return true
+    const found = Object.entries(PROJECT_TEXTS).flatMap(([field, column]) => {
+      const problem = contactIn(project[field as keyof typeof PROJECT_TEXTS])
+      return problem ? [{ id: project.id, column, problem }] : []
+    })
+    removed.push(...found)
+    return found.length === 0
+  })
+  return { projects: kept, removed }
 }
 
 const byKey =
@@ -215,6 +355,8 @@ const byKey =
     key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0
 
 export function buildReservedSnapshot(input: {
+  /** Da T9: l'indirizzo della pagina della segreteria; senza, il tasto «Segreteria» di Io non c'è. */
+  officePageUrl?: string | null
   groups: GroupRow[]
   projects: ProjectRow[]
   people: PersonRow[]
@@ -233,6 +375,9 @@ export function buildReservedSnapshot(input: {
   /** Da T6: gli impegni e il Modulo «Proponi un impegno». */
   commitments?: CommitmentRow[]
   commitmentFormUrl?: string | null
+  /** Da T10: le note di «A che punto sono» e le consegne; senza, nessuna. */
+  progressNotes?: ProgressRow[]
+  deliveries?: DeliveryRow[]
   /** Per l'anno delle scadenze fatte e i 12 mesi delle delibere. La finestra dei 30 giorni la fa la pagina. */
   today: CalendarDate
 }): ReservedContent {
@@ -243,30 +388,24 @@ export function buildReservedSnapshot(input: {
   return {
     version: 1,
     staleDays: input.settings.staleDays,
+    officePageUrl: input.officePageUrl ?? null,
     groups: [...groups.values()].sort(byKey((group) => group.id)).map((group) => ({
       id: group.id,
       name: group.name,
       newProjectUrl: link({ group: group.name, code: group.formKey }),
       newMeetingUrl: meetingPrefill ? prefilledUrl(meetingPrefill, { group: group.name, code: group.formKey }) : null,
     })),
-    projects: input.projects
-      .filter((project): project is ProjectRow & { stage: WorkStage } => project.stage !== 'closed')
-      .sort(byKey((project) => project.id))
-      .map((project) => {
-        const group = groups.get(project.groupId)
-        return {
-          id: project.id,
-          groupId: project.groupId,
-          title: project.title,
-          stage: project.stage,
-          lastNews: project.lastNews,
-          nextStep: project.nextStep,
-          dueOn: project.dueOn,
-          updatedOn: project.updatedOn,
-          helpWanted: project.helpWanted,
-          updateUrl: group ? link({ group: group.name, project: projectLabel(project), code: group.formKey }) : null,
-        }
-      }),
+    projects: openProjects(input.projects).map((project) => {
+      const group = groups.get(project.groupId)
+      return {
+        ...project,
+        // Senza un id CAN-… il Modulo non ritroverebbe il cantiere: niente tasto, e «Salute» lo dice (content.ts).
+        updateUrl:
+          group && isProjectId(project.id)
+            ? link({ group: group.name, project: projectLabel(project), code: group.formKey })
+            : null,
+      }
+    }),
     people: input.people
       .map((person) => ({
         fingerprint: input.fingerprint(normalizeEmail(person.email)),
@@ -311,7 +450,7 @@ export function buildReservedSnapshot(input: {
       meetUrl: meeting.meetUrl,
       membersCanSee: meeting.membersCanSee,
     })),
-    commitments: reservedCommitments(input.commitments ?? [], input.budget, today),
+    commitments: reservedCommitments(input.commitments ?? [], input.budget, today, input),
     commitmentFormUrl: input.commitmentFormUrl ?? null,
   }
 }
@@ -335,6 +474,8 @@ export type Shape =
   | 'link'
   | 'meetUrl'
   | 'fingerprint'
+  | 'iban'
+  | 'officePage'
   | readonly [Shape]
   | { readonly [key: string]: Shape }
 
@@ -348,6 +489,7 @@ export const RESERVED_SHAPE: Shape = {
   version: 'number',
   publishedAt: 'instant',
   staleDays: 'number',
+  officePageUrl: 'officePage',
   groups: [{ id: 'id', name: 'text', newProjectUrl: 'url', newMeetingUrl: 'url' }],
   projects: [
     {
@@ -399,6 +541,9 @@ export const RESERVED_SHAPE: Shape = {
       substituteNumber: 'id',
       planned: 'number',
       spent: 'number',
+      progress: [{ on: 'date', text: 'text' }],
+      deliveredOn: 'date',
+      closedOn: 'date',
     },
   ],
   commitmentFormUrl: 'url',
@@ -412,7 +557,9 @@ export const RESERVED_SHAPE: Shape = {
 export const SITE_SHAPE: Shape = {
   version: 'number',
   publishedAt: 'instant',
+  staleDays: 'number',
   officeUrl: 'link',
+  dues: { amount: 'number', iban: 'iban' },
   groups: [
     {
       id: 'id',
@@ -421,15 +568,29 @@ export const SITE_SHAPE: Shape = {
       howToJoin: 'text',
       whereWhen: 'text',
       chatUrl: 'link',
+      hasReferentMail: 'boolean',
       referents: [{ name: 'text', role: 'text' }],
+    },
+  ],
+  projects: [
+    {
+      id: 'id',
+      groupId: 'id',
+      title: 'text',
+      stage: 'id',
+      lastNews: 'text',
+      nextStep: 'text',
+      dueOn: 'date',
+      updatedOn: 'date',
+      helpWanted: 'text',
     },
   ],
   meetings: [{ groupId: 'id', startsAt: 'localTime', meetUrl: 'meetUrl' }],
   links: [{ title: 'text', url: 'link', audience: 'id', groupId: 'id' }],
   deadlines: [{ id: 'id', what: 'text', kind: 'id', dueOn: 'date' }],
   firstDay: [{ title: 'text', text: 'text', url: 'link' }],
-  // Da T6: niente «feeVisible», niente proposte, niente chi verifica, niente esito (i chiusi non escono): solo ciò che
-  // vedono i soci.
+  // Da T6: niente «feeVisible», niente esito (i chiusi non escono): solo ciò che vedono i soci. Da T10 la scheda in
+  // sette blocchi, con chi verifica e chi propone solo col ruolo: i loro numeri non hanno posto.
   commitments: [
     {
       id: 'id',
@@ -445,27 +606,30 @@ export const SITE_SHAPE: Shape = {
       fee: 'number',
       assigneeNumber: 'id',
       assigneeRole: 'text',
+      deliverables: 'text',
+      verifierRole: 'text',
+      proposerRole: 'text',
+      proposedOn: 'date',
+      coordinationOn: 'date',
+      ratifiedOn: 'date',
+      howToLeave: 'text',
+      howToRevoke: 'text',
+      // Da T10: le note di chi l'ha preso, senza chi le ha scritte, e il giorno della consegna.
+      progress: [{ on: 'date', text: 'text' }],
+      deliveredOn: 'date',
     },
   ],
 }
 
-const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/
-/** Date (12/11/2026, 3.11.2026, 2026-10-18, 12/11) e ore (18:30, 9.15): si tolgono prima di cercare un telefono. */
-const DATES_AND_TIMES =
-  /\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\/\d{1,2}\b|\b(?:[01]?\d|2[0-3])[:.][0-5]\d\b/g
-/** Nove cifre o più, con al più due fra spazi, punti, trattini, barre e parentesi fra l'una e l'altra: un telefono. */
-const PHONE = /\d(?:[\s.\-/()]{0,2}\d){8,}/
 const FORMS = 'https://docs.google.com/forms/'
 
 function leafProblem(value: string | number | boolean, shape: Shape): string | null {
   switch (shape) {
     case 'text':
-      if (typeof value !== 'string') return 'non è un testo'
-      if (EMAIL.test(value)) return 'c’è una mail'
-      if (PHONE.test(value.replace(DATES_AND_TIMES, ' # '))) return 'c’è un numero di telefono'
-      return null
+      // Lo stesso riconoscimento che ferma prima le risposte dei Moduli (personal-data.ts).
+      return typeof value === 'string' ? contactIn(value) : 'non è un testo'
     case 'id':
-      return typeof value === 'string' && !EMAIL.test(value) ? null : 'non è un identificativo'
+      return typeof value === 'string' && !hasEmail(value) ? null : 'non è un identificativo'
     case 'number':
       return typeof value === 'number' ? null : 'non è un numero'
     case 'boolean':
@@ -486,6 +650,10 @@ function leafProblem(value: string | number | boolean, shape: Shape): string | n
       return isDriveUrl(value) ? null : 'non è un link al Drive'
     case 'fingerprint':
       return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? null : 'non è un’impronta'
+    case 'officePage':
+      return isOfficePageUrl(value) ? null : 'non è l’indirizzo di una pagina di Apps Script'
+    case 'iban':
+      return isIban(value) ? null : 'non è un IBAN scritto di seguito'
     default:
       return 'non è un valore semplice'
   }

@@ -316,13 +316,17 @@ export function reconcile(
       daysBetween(group[0]?.date as CalendarDate, settings.today) <= sameLinesDays,
   )
 
-  // Le registrazioni senza riga in banca: solo nel periodo che l'estratto conto copre, e dopo 45 giorni.
+  // Le registrazioni senza riga in banca: solo nel periodo che l'estratto conto copre, e dopo 45 giorni. La pulizia
+  // toglie le righe di prima dell'anno scorso (T8): un pagamento dei primi 7 giorni di quell'anno può avere la sua fra
+  // quelle, a fine dicembre, e senza di lei sembrerebbe da abbinare.
   const dates = lines.map((line) => line.date).sort()
   const first = dates[0]
   const last = dates[dates.length - 1]
+  const lastYear = `${Number(settings.today.slice(0, 4)) - 1}-01-01`
   if (first && last)
     for (const payment of [...transfers].sort(byDateThenId)) {
       if (taken.has(payment.id) || !payment.date || payment.date < first || payment.date > last) continue
+      if (first >= lastYear && daysBetween(lastYear, payment.date) < windowDays) continue
       const daysAgo = daysBetween(payment.date, settings.today)
       if (daysAgo >= missingAfterDays) toMatch.push({ kind: 'paymentWithoutBank', payment, daysAgo })
     }

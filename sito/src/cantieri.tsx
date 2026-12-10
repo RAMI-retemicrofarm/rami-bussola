@@ -1,16 +1,10 @@
 // /cantieri: l'elenco dei cantieri aperti e, per il rappresentante, i tasti del suo GdL (schermata 3, flusso C). I dati
-// vengono dall'istantanea riservata, dietro Access. Da T7 i filtri: Tutti, Il mio gruppo (per il rappresentante) e Da
-// aggiornare. Sono link, così vanno anche col JavaScript spento. Sulla scheda nessun nome: i referenti col consenso
-// stanno sulla pagina del gruppo.
-import {
-  projectSignals,
-  type CalendarDate,
-  type ReservedPerson,
-  type ReservedProject,
-  type ReservedSnapshot,
-} from '@bussola/condiviso'
-import { repGroupId } from './identity.ts'
-import { formatDay, overdueLabel, Signal, sinceUpdate, StageLine } from './ui.tsx'
+// vengono dall'istantanea riservata, dietro Access; sugli indirizzi dei soci da quella del sito, senza i Moduli (T9).
+// Da T7 i filtri: Tutti, Il mio gruppo (per il rappresentante) e Da aggiornare. Sono link, così vanno anche col
+// JavaScript spento. Sulla scheda nessun nome: i referenti col consenso stanno sulla pagina del gruppo.
+import { projectSignals, type CalendarDate, type ReservedPerson, type ReservedProject } from '@bussola/condiviso'
+import { repGroupId, type Works } from './identity.ts'
+import { formatDay, groupLabel, overdueLabel, Signal, sinceUpdate, StageLine } from './ui.tsx'
 
 export const PROJECT_FILTERS = ['tutti', 'mio', 'da-aggiornare'] as const
 export type ProjectFilter = (typeof PROJECT_FILTERS)[number]
@@ -25,6 +19,11 @@ function ProjectCard(props: {
   project: ReservedProject
   groupName: string
   mine: boolean
+  /**
+   * «Aggiorna il tuo gruppo» è il solo della pagina: allora è pieno. Ripetuto su più schede è di carta su ognuna
+   * (scelta del titolare del 30/11, «Pieno solo se è uno»), come «Entra su Meet» e la bacheca degli impegni.
+   */
+  onlyUpdate: boolean
   today: CalendarDate
   staleDays: number
 }) {
@@ -33,15 +32,29 @@ function ProjectCard(props: {
   return (
     <article class="card" id={project.id}>
       <h2 class="scheda-titolo">{project.title}</h2>
-      <p class="small">GdL {props.groupName}</p>
+      <p class="small">{groupLabel(props.groupName)}</p>
       <StageLine stage={project.stage} />
+      {/* L'ultima novità scritta nel Foglio, intera (TSe, scelta del titolare del 2/12): prima si leggeva solo in Home,
+          e solo per i tre cantieri aggiornati più di recente. Senza novità la riga non c'è. */}
+      {project.lastNews && (
+        <p class="novita">
+          <span class="etichetta">Ultima novità:</span> {project.lastNews}
+        </p>
+      )}
       <dl class="dati">
         <dt>Prossimo passo</dt>
         <dd>{project.nextStep || '—'}</dd>
         <dt>Scadenza</dt>
         <dd>
           {project.dueOn ? formatDay(project.dueOn, today) : 'non c’è'}
-          {signals.lateByDays !== null && <span class="bad"> · {overdueLabel(signals.lateByDays)}</span>}
+          {/* Il rosso c'è solo col triangolo (TSb): la forma è decorativa, la parola dice tutto. */}
+          {signals.lateByDays !== null && (
+            <span class="bad">
+              {' · '}
+              <span class="tri" aria-hidden="true"></span>
+              {overdueLabel(signals.lateByDays)}
+            </span>
+          )}
         </dd>
       </dl>
       {signals.needsUpdate ? (
@@ -54,7 +67,7 @@ function ProjectCard(props: {
         </Signal>
       )}
       {props.mine && project.updateUrl && (
-        <a class="btn" href={project.updateUrl}>
+        <a class={props.onlyUpdate ? 'btn' : 'btn sec'} href={project.updateUrl}>
           Aggiorna il tuo gruppo<span class="vh">: {project.title}</span>
         </a>
       )}
@@ -63,7 +76,7 @@ function ProjectCard(props: {
 }
 
 export function CantieriPage(props: {
-  snapshot: ReservedSnapshot | null
+  snapshot: Works | null
   person: ReservedPerson | null
   today: CalendarDate
   filter?: ProjectFilter
@@ -102,6 +115,8 @@ export function CantieriPage(props: {
     'da-aggiornare': all.filter(needsUpdate),
   }
   const projects = shown[filter]
+  // I tasti «Aggiorna il tuo gruppo» si contano sui cantieri che la pagina mostra, dopo il filtro.
+  const updates = projects.filter((project) => project.groupId === myGroupId && project.updateUrl).length
   const filters: [ProjectFilter, string][] = [
     ['tutti', `Tutti (${all.length})`],
     ...(myGroup ? [['mio', `Il mio gruppo (${shown.mio.length})`] as [ProjectFilter, string]] : []),
@@ -113,7 +128,7 @@ export function CantieriPage(props: {
       {heading}
       {myGroup && (
         <section class="card mia" aria-labelledby="mio-gruppo">
-          <h2 id="mio-gruppo">Sei referente di: GdL {myGroup.name}</h2>
+          <h2 id="mio-gruppo">Sei referente di: {groupLabel(myGroup.name)}</h2>
           {projects.some((project) => project.groupId === myGroup.id) ? (
             <p class="small">
               Su ogni cantiere del tuo gruppo c’è «Aggiorna il tuo gruppo»: si apre un modulo con gruppo e cantiere già
@@ -155,6 +170,7 @@ export function CantieriPage(props: {
           project={project}
           groupName={groupName(project)}
           mine={project.groupId === myGroupId}
+          onlyUpdate={updates === 1}
           today={today}
           staleDays={snapshot.staleDays}
         />
