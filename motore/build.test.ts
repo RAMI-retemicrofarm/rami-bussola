@@ -510,9 +510,14 @@ describe('chi può lanciare le funzioni globali', () => {
   )
   const SERVICES = ['SpreadsheetApp', 'PropertiesService', 'DriveApp', 'GmailApp', 'FormApp', 'UrlFetchApp']
 
+  // Il motore unito si fa una volta per tutto il gruppo: rifatto a ogni chiamata, sulla macchina della CI di GitHub
+  // la prova delle globali passava i 5 secondi (l'11/12/2026).
+  let joined: ReturnType<typeof bundle> | undefined
+  const joinedEngine = () => (joined ??= bundle('motore'))
+
   /** `fields` diventa l'evento, con la cella e il Foglio di onEdit che cadono oltre la guardia; senza, nessun evento. */
   async function call(name: string, active: string, fields?: Record<string, unknown>) {
-    const { code } = await bundle('motore')
+    const { code } = await joinedEngine()
     const context: Record<string, unknown> = {
       event: fields && { ...fields, range: beyond, source: beyond },
       Session: fakeSession(active),
@@ -541,7 +546,7 @@ describe('chi può lanciare le funzioni globali', () => {
   })
 
   it('da `google.script.run`, con un altro account del dominio, si fermano tutte tranne la pagina', async () => {
-    const { globals } = await bundle('motore')
+    const { globals } = await joinedEngine()
     for (const name of globals) {
       if (OPEN.includes(name)) continue
       expect([name, await call(name, 'socio@example.org')]).toEqual([name, CALLER_REFUSED])
