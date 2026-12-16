@@ -292,12 +292,16 @@ function cycleDeps(now: Date): CycleDeps {
  * fondo: un segno che resta, il giro dopo lo scrive nella riga «Giri del motore» di «Salute» (cycle-trace.ts). Qui
  * fuori si prende l'errore che arriva prima del lucchetto, e si richiude il segno di un giro che si è saltato o che
  * non è riuscito a toglierlo.
+ *
+ * Dal rammendo del 16/12/2026, con `beat` il giro lascia anche la sua partenza: lo chiede solo il trigger dei 10
+ * minuti, l'unico che ha un'ora attesa. Il giro dopo, se da quella partenza è passato troppo, scrive in «Giri del
+ * motore» che in mezzo ne manca uno: così si vede anche il giro che Google chiude prima che arrivi al primo segno.
  */
-export function runPublication(): CycleReport | null {
+export function runPublication(beat = false): CycleReport | null {
   const started = Date.now()
   const trace = cycleTrace(started)
   try {
-    return publishInTurn(started, trace)
+    return publishInTurn(started, trace, beat)
   } catch (error) {
     trace.failed(error)
     throw error
@@ -306,8 +310,11 @@ export function runPublication(): CycleReport | null {
   }
 }
 
-function publishInTurn(started: number, trace: CycleTrace): CycleReport | null {
+function publishInTurn(started: number, trace: CycleTrace, beat: boolean): CycleReport | null {
   trace.mark('l’attesa del turno')
+  // Dopo il primo segno e prima del lucchetto: un giro che si salta perché il motore è occupato è partito lo stesso, e
+  // di uno che si ferma mentre scrive il primo segno non resta né il segno né la partenza, così il giro dopo lo vede.
+  if (beat) trace.beat()
   const lock = LockService.getScriptLock()
   if (!lock.tryLock(60_000)) {
     console.log('Un altro giro è in corso da più di un minuto: questo si salta, ci pensa il prossimo.')

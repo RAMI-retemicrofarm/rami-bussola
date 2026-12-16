@@ -218,12 +218,12 @@ test('il budget per cantiere e impegno: previsto, speso, percentuale, il totale 
   )
   await expect(budget.locator('article', { hasText: 'Sito web' })).toContainText('Previsto 500 € · speso 500 € (100%)')
   await expect(budget.locator('article', { hasText: 'Raduno di Cervia' })).toContainText(
-    'Previsto 4.771,50 € · speso 4.210 € (88%)',
+    'Previsto 3.840,50 € · speso 3.260 € (85%)',
   )
   await expect(budget.locator('article', { hasText: 'Tesseramento online (IMP-0003)' })).toContainText(
     'Previsto 800 € · speso 200 € (25%)',
   )
-  await expect(budget).toContainText('Totale: previsto 11.671,50 € · speso 6.410 € (55%)')
+  await expect(budget).toContainText('Totale: previsto 10.740,50 € · speso 5.460 € (51%)')
   await expect(budget).toContainText(/Aggiornato dal tesoriere il \d{1,2} \w+/)
 })
 

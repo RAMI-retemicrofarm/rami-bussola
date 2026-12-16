@@ -111,12 +111,20 @@ export function publishHello(): void {
   kv.put(HELLO_KEY, JSON.stringify(buildHello(new Date())))
 }
 
-/** La pubblicazione, dal trigger dei 10 minuti; da T11b, dopo, il controllo del sito, anche se il giro si ferma. */
+/**
+ * La pubblicazione, dal trigger dei 10 minuti; da T11b, dopo, il controllo del sito, anche se il giro si ferma.
+ *
+ * Dal rammendo del 16/12/2026 la prima riga del registro dice che il giro è partito, appena passata la guardia, che
+ * resta il primo atto: di un giro che Google chiude con «Errore» senza che resti un segno, si vede da lì se il codice
+ * era arrivato a lavorare. E il giro lanciato dal trigger lascia la sua partenza (cycle-trace.ts); quello lanciato a
+ * mano dall'editor no, perché parte fuori orario e nasconderebbe un giro che manca.
+ */
 export function everyTenMinutes(e?: GoogleAppsScript.Events.TimeDriven): void {
   const started = Date.now()
   triggerOrEditor(callers, e)
+  console.log('Il giro dei 10 minuti è partito.')
   try {
-    runPublication()
+    runPublication(typeof e?.triggerUid === 'string' && e.triggerUid !== '')
   } finally {
     watchSite(started)
   }

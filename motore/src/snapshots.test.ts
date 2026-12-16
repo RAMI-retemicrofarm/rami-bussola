@@ -287,7 +287,7 @@ describe('le sezioni di T2 nell’istantanea riservata', () => {
       lines: [
         { label: 'Ciclo webinar e corsi', planned: 5000, spent: 1200 },
         { label: 'Sito web', planned: 500, spent: 500 },
-        { label: 'Raduno di Cervia', planned: 4771.5, spent: 4210 },
+        { label: 'Raduno di Cervia', planned: 3840.5, spent: 3260 },
         { label: 'Tesseramento online (IMP-0003)', planned: 800, spent: 200 },
         { label: 'Verbali del Coordinamento', planned: 600, spent: 300 },
       ],

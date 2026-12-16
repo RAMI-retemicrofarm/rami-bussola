@@ -15,9 +15,9 @@ import type { BounceReport } from './src/bounces.ts'
 import { CALLER_REFUSED } from './src/callers.ts'
 import { CLEANUP_STATE_KEY, monthsBefore } from './src/cleanup.ts'
 import { SHEETS, type SheetSpec } from './src/content.ts'
-import { OPEN_PREFIX, UNFINISHED_KEY } from './src/cycle-trace.ts'
+import { BEAT_KEY, OPEN_PREFIX, UNFINISHED_KEY } from './src/cycle-trace.ts'
 import { DEMO_CODES, DEMO_COMMITMENT_ANSWER, DEMO_EMAILS, demoSheets } from './src/demo.ts'
-import { DEMO_OFFICE, DEMO_SHARED_ACCOUNT, demoSociSheets } from './src/demo-soci.ts'
+import { DEMO_OFFICE, DEMO_SHARED_ACCOUNT, DEMO_SOCI_NOW, demoSociSheets } from './src/demo-soci.ts'
 import {
   BUSSOLA_URL,
   COMMITMENT_FORM,
@@ -472,6 +472,21 @@ function fakeTriggers(handlers: string[]) {
   return handlers.map((name) => ({ getHandlerFunction: () => name, getUniqueId: () => `uid-${name}` }))
 }
 
+/**
+ * `work` con l'orologio fermo a `instant`: lo leggono la prova e il file unito, che riceve `Date` dal contesto. Per le
+ * prove coi soci di esempio, fermi al 2026: lo stato di un socio dipende dall'anno di oggi (`memberStatus`), e col
+ * giorno vero dal 1/1/2027 andavano in rosso da sé (trovato il 10/12/2026).
+ */
+async function frozenAt<T>(instant: Date, work: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(instant)
+  try {
+    return await work()
+  } finally {
+    vi.useRealTimers()
+  }
+}
+
 describe('chi può lanciare le funzioni globali', () => {
   // La pagina della segreteria e le sue chiamate rifanno il controllo di «Accessi»: le apre chiunque nel dominio.
   const OPEN = ['doGet', ...OFFICE_CALLS]
@@ -818,7 +833,10 @@ describe('un giro del motore nel file unito', () => {
     return { sheets, puts, properties, log, choiceWrites, sites }
   }
 
-  /** Un sollecito in corso nelle proprietà dello script, a 2 Bellini: lo riprende il giro (T5). */
+  /**
+   * Un sollecito in corso nelle proprietà dello script, a 2 Bellini: lo riprende il giro (T5). Bellini è da rinnovare
+   * solo nel 2026 (l'ultima quota è del 2025): le prove che aspettano la sua mail fermano l'orologio a `now`.
+   */
   const sending = {
     SOCI_SHEET_ID: 'foglio-soci',
     'segreteria:invio': '1',
@@ -844,10 +862,12 @@ describe('un giro del motore nel file unito', () => {
   it('dopo il giro, nello stesso lucchetto, riprende l’invio ai soci in corso', async () => {
     const mails: { to: string }[] = []
     let locks = 0
-    const { sheets, properties } = await run(undefined, undefined, false, { ...sending }, demoSociSheets(), {
-      MailApp: { sendEmail: (mail: { to: string }) => void mails.push(mail), getRemainingDailyQuota: () => 1500 },
-      LockService: { getScriptLock: () => ({ tryLock: () => (locks++, true), releaseLock: () => undefined }) },
-    })
+    const { sheets, properties } = await frozenAt(now, () =>
+      run(undefined, undefined, false, { ...sending }, demoSociSheets(), {
+        MailApp: { sendEmail: (mail: { to: string }) => void mails.push(mail), getRemainingDailyQuota: () => 1500 },
+        LockService: { getScriptLock: () => ({ tryLock: () => (locks++, true), releaseLock: () => undefined }) },
+      }),
+    )
     expect(mails.map((mail) => mail.to)).toEqual(['marco.bellini@example.org'])
     // «2026» va nel Foglio come testo, con l'apostrofo di `cellValue` che Google non mostra.
     expect(sheets[SOCI_SHEETS.dispatch.name]?.slice(1).map((row) => row.slice(0, 4))).toEqual([
@@ -871,7 +891,9 @@ describe('un giro del motore nel file unito', () => {
     }
     // Senza il Foglio contenuti il giro si ferma con un errore.
     await expect(
-      run(undefined, undefined, false, { ...sending, CONTENT_SHEET_ID: '' }, demoSociSheets(), services),
+      frozenAt(now, () =>
+        run(undefined, undefined, false, { ...sending, CONTENT_SHEET_ID: '' }, demoSociSheets(), services),
+      ),
     ).rejects.toThrow('CONTENT_SHEET_ID')
     expect(mails.map((mail) => mail.to)).toEqual(['marco.bellini@example.org'])
     expect(events).toEqual(['mail', 'rilasciato'])
@@ -958,11 +980,13 @@ describe('un giro del motore nel file unito', () => {
   it('se Gmail non risponde l’invio ai soci riprende lo stesso, e il riassunto segna il controllo non riuscito', async () => {
     const mails: { to: string }[] = []
     const lines: string[] = []
-    const { properties } = await run(undefined, undefined, false, { ...sending }, demoSociSheets(), {
-      GmailApp: fakeGmail([], true),
-      MailApp: { sendEmail: (mail: { to: string }) => void mails.push(mail), getRemainingDailyQuota: () => 1500 },
-      console: { log: (line: string) => void lines.push(line) },
-    })
+    const { properties } = await frozenAt(now, () =>
+      run(undefined, undefined, false, { ...sending }, demoSociSheets(), {
+        GmailApp: fakeGmail([], true),
+        MailApp: { sendEmail: (mail: { to: string }) => void mails.push(mail), getRemainingDailyQuota: () => 1500 },
+        console: { log: (line: string) => void lines.push(line) },
+      }),
+    )
     expect(mails.map((mail) => mail.to)).toEqual(['marco.bellini@example.org'])
     expect((JSON.parse(properties['segreteria:rimbalzi'] ?? '{}') as BounceReport).failed).toBe(true)
     // L'errore del Gmail finto nasce fuori dalla vm, e lì dentro non è un Error: la riga lo scrive intero.
@@ -973,7 +997,8 @@ describe('un giro del motore nel file unito', () => {
   it('se il giro va in errore le mail tornate si cercano lo stesso, prima dell’invio ai soci e del lucchetto', async () => {
     const events: string[] = []
     const lines: string[] = []
-    const gmail = fakeGmail([])
+    // Le mail del Gmail finto sono di mezz'ora prima di `now`, l'ora del giro.
+    const gmail = await frozenAt(now, async () => fakeGmail([]))
     const services = {
       GmailApp: {
         ...gmail,
@@ -987,7 +1012,9 @@ describe('un giro del motore nel file unito', () => {
     }
     // Senza il Foglio contenuti il giro si ferma con un errore.
     await expect(
-      run(undefined, undefined, false, { ...sending, CONTENT_SHEET_ID: '' }, demoSociSheets(), services),
+      frozenAt(now, () =>
+        run(undefined, undefined, false, { ...sending, CONTENT_SHEET_ID: '' }, demoSociSheets(), services),
+      ),
     ).rejects.toThrow('CONTENT_SHEET_ID')
     expect(events).toEqual(['cerca', 'mail', 'rilasciato'])
     expect(
@@ -1747,6 +1774,259 @@ describe('un giro del motore nel file unito', () => {
         'Il giro del 06/12/2026 alle 20:33:59 si è fermato con un errore durante l’apertura dei Fogli e dei Moduli: ',
       )
       expect(String(cyclesRow(sheets)?.[4])).toContain('Negli ultimi 7 giorni è successo 2 volte.')
+    })
+  })
+
+  describe('i giri che non arrivano al primo passo (rammendo del 16/12/2026)', () => {
+    const WHERE = 'Cosa guardare: istruzioni «Il motore della Bussola», «Manca un giro».'
+    const STARTED = 'Il giro dei 10 minuti è partito.'
+    // Il 9/12/2026, ora di Roma: il giro delle 12:53:59, quello delle 13:03:59 e quello delle 13:13:59.
+    const FIRST = '2026-12-09T11:53:59Z'
+    const SECOND = '2026-12-09T12:03:59Z'
+    const THIRD = '2026-12-09T12:13:59Z'
+    const MISSING =
+      'Fra il giro del 09/12/2026 alle 12:53:59 e quello delle 13:13:59 ne manca uno: non ha cominciato a lavorare. ' +
+      `Negli ultimi 7 giorni è l’unica volta. ${WHERE}`
+    type Properties = Record<string, string>
+    const signs = (properties: Properties) => Object.keys(properties).filter((name) => name.startsWith(OPEN_PREFIX))
+    const cyclesRow = (sheets: Sheets) => (sheets[SHEETS.health.name] ?? []).find((row) => row[0] === 'Giri del motore')
+    /** Il giro dei 10 minuti a quell'ora, dalle proprietà lasciate dal giro di prima. */
+    const cycleAt = (instant: string, left: Properties = {}, services: Parameters<typeof run>[5] = {}) =>
+      frozenAt(new Date(instant), () => run(undefined, undefined, false, left, {}, services))
+
+    it('un giro che Google chiude senza far partire il codice: il giro dopo lo scrive in «Salute»', async () => {
+      // Il 9/12/2026: il giro delle 12:53:59 di Roma va, quello delle 13:03:59 Google lo chiude dopo 32 minuti con
+      // l'errore del server, senza una riga nel registro e senza segno. Nelle proprietà non cambia niente.
+      const before = await cycleAt(FIRST)
+      expect(cyclesRow(before.sheets)?.slice(0, 2)).toEqual(['Giri del motore', 'a posto'])
+      expect(cyclesRow(before.sheets)?.[4]).toBe('')
+
+      // Il giro delle 13:13:59 parte da ciò che ha lasciato quello delle 12:53:59.
+      const { sheets, properties } = await cycleAt(THIRD, before.properties)
+      expect(cyclesRow(sheets)?.[1]).toBe('da guardare')
+      expect(cyclesRow(sheets)?.[4]).toBe(MISSING)
+      // Il segno dei giri che mancano è passato nell'elenco, e la partenza è quella di questo giro.
+      expect(signs(properties)).toEqual([])
+      expect(JSON.parse(properties[UNFINISHED_KEY] ?? '[]')).toMatchObject([{ step: 'la partenza', missed: 1 }])
+      expect(properties[BEAT_KEY]).toBe(String(Date.parse(THIRD)))
+    })
+
+    it('dieci minuti dopo un giro arrivato in fondo non manca niente: la riga resta a posto', async () => {
+      const before = await cycleAt(FIRST)
+      expect(before.properties[BEAT_KEY]).toBe(String(Date.parse(FIRST)))
+      const { sheets, properties } = await cycleAt(SECOND, before.properties)
+      expect(cyclesRow(sheets)?.slice(0, 2)).toEqual(['Giri del motore', 'a posto'])
+      expect(cyclesRow(sheets)?.[4]).toBe('')
+      expect(properties[BEAT_KEY]).toBe(String(Date.parse(SECOND)))
+      expect(properties[UNFINISHED_KEY]).toBeUndefined()
+    })
+
+    it('un giro fermato dalla guardia, come l’8/12/2026, non lascia niente: il giro dopo lo scrive in «Salute»', async () => {
+      const before = await cycleAt(FIRST)
+      // Google non dà l'elenco dei trigger: il giro delle 13:03:59 si ferma prima di cominciare a lavorare.
+      const NO_TRIGGERS = 'Impossibile discutere per attivare il servizio'
+      let stopped: Properties = {}
+      const lines: string[] = []
+      const refused = (live: Properties) => {
+        stopped = live
+        return {
+          console: { log: (line: string) => void lines.push(line) },
+          ScriptApp: {
+            getProjectTriggers: () => {
+              throw new Error(NO_TRIGGERS)
+            },
+          },
+        }
+      }
+      await expect(cycleAt(SECOND, before.properties, refused)).rejects.toThrow(NO_TRIGGERS)
+      // Nel registro niente, perché la guardia viene prima di tutto; nelle proprietà, la partenza del giro di prima.
+      expect(lines).toEqual([])
+      expect(signs(stopped)).toEqual([])
+      expect(stopped[BEAT_KEY]).toBe(String(Date.parse(FIRST)))
+
+      const { sheets } = await cycleAt(THIRD, stopped)
+      expect(cyclesRow(sheets)?.[1]).toBe('da guardare')
+      expect(cyclesRow(sheets)?.[4]).toBe(MISSING)
+    })
+
+    it('un giro che si ferma mentre scrive il suo primo segno non ha ancora lasciato la partenza: il giro dopo lo dice', async () => {
+      const before = await cycleAt(FIRST)
+      // Ciò che c'è nelle proprietà quando il giro delle 13:03:59 comincia a scrivere il primo segno: se l'esecuzione
+      // resta appesa lì e la scrittura non arriva, resta questo.
+      const photos: Properties[] = []
+      const hanging = (live: Properties) => ({
+        PropertiesService: {
+          getScriptProperties: () => ({
+            ...fakeProperties(live).getScriptProperties(),
+            setProperty: (name: string, value: string) => {
+              if (name.startsWith(OPEN_PREFIX) && photos.length === 0) photos.push({ ...live })
+              live[name] = value
+            },
+          }),
+        },
+      })
+      await cycleAt(SECOND, before.properties, hanging)
+      const left = photos[0] ?? {}
+      expect(signs(left)).toEqual([])
+      expect(left[BEAT_KEY]).toBe(String(Date.parse(FIRST)))
+
+      const { sheets } = await cycleAt(THIRD, left)
+      expect(cyclesRow(sheets)?.[1]).toBe('da guardare')
+      expect(cyclesRow(sheets)?.[4]).toBe(MISSING)
+    })
+
+    it('un giro che si ferma dopo aver lasciato la partenza è un giro rimasto a metà, e non conta anche come giro che manca', async () => {
+      const before = await cycleAt(FIRST)
+      // Ciò che c'è quando il giro delle 13:03:59 chiede il lucchetto: il suo segno e la sua partenza. Se si fermasse
+      // fra le due scritture comparirebbe due volte, e le istruzioni del motore lo dicono («Manca un giro»).
+      const photos: Properties[] = []
+      const hanging = (live: Properties) => ({
+        LockService: {
+          getScriptLock: () => ({
+            tryLock: () => {
+              photos.push({ ...live })
+              return true
+            },
+            releaseLock: () => undefined,
+          }),
+        },
+      })
+      await cycleAt(SECOND, before.properties, hanging)
+      const left = photos[0] ?? {}
+      expect(signs(left)).toHaveLength(1)
+      expect(left[BEAT_KEY]).toBe(String(Date.parse(SECOND)))
+
+      const { sheets, properties } = await cycleAt(THIRD, left)
+      expect(JSON.parse(properties[UNFINISHED_KEY] ?? '[]')).toHaveLength(1)
+      expect(cyclesRow(sheets)?.[4]).toBe(
+        'Il giro del 09/12/2026 alle 13:03:59 è rimasto a metà: l’ultimo passo cominciato è l’attesa del turno, alle ' +
+          '13:03:59. Negli ultimi 7 giorni è l’unico. Cosa guardare: istruzioni «Il motore della Bussola», «Un giro è ' +
+          'rimasto a metà».',
+      )
+    })
+
+    it('un giro che trova il motore occupato si salta, ma è partito: lascia la sua partenza, e dopo non manca niente', async () => {
+      const before = await cycleAt(FIRST)
+      const busy = {
+        LockService: { getScriptLock: () => ({ tryLock: () => false, releaseLock: () => undefined }) },
+      }
+      const skipped = await cycleAt(SECOND, before.properties, busy)
+      expect(skipped.puts).toEqual([])
+      expect(skipped.properties[BEAT_KEY]).toBe(String(Date.parse(SECOND)))
+
+      const { sheets } = await cycleAt(THIRD, skipped.properties)
+      expect(cyclesRow(sheets)?.slice(0, 2)).toEqual(['Giri del motore', 'a posto'])
+      expect(cyclesRow(sheets)?.[4]).toBe('')
+    })
+
+    it('se il giro che si accorge del buco trova il motore occupato, il segno aspetta: lo scrive il giro dopo', async () => {
+      const before = await cycleAt(FIRST)
+      const busy = {
+        LockService: { getScriptLock: () => ({ tryLock: () => false, releaseLock: () => undefined }) },
+      }
+      // Il giro delle 13:03:59 manca; quello delle 13:13:59 se ne accorge, ma si salta.
+      const skipped = await cycleAt(THIRD, before.properties, busy)
+      expect(signs(skipped.properties)).toEqual([`${OPEN_PREFIX}${Date.parse(SECOND)}:mancati`])
+      expect(skipped.properties[UNFINISHED_KEY]).toBeUndefined()
+
+      const { sheets, properties } = await cycleAt('2026-12-09T12:23:59Z', skipped.properties)
+      expect(signs(properties)).toEqual([])
+      expect(cyclesRow(sheets)?.[1]).toBe('da guardare')
+      expect(cyclesRow(sheets)?.[4]).toBe(MISSING)
+    })
+
+    it('la partenza la lasciano solo i giri del trigger dei 10 minuti: non quelli lanciati a mano né quelli dei Moduli', async () => {
+      const byHand = await run('everyTenMinutes()', undefined, false, {}, {}, { Session: fakeSession() })
+      expect(byHand.puts.length).toBeGreaterThan(0)
+      expect(byHand.properties[BEAT_KEY]).toBeUndefined()
+
+      const fromForm = await run("onUpdateFormSubmit({ triggerUid: 'uid-onUpdateFormSubmit' })", ['onUpdateFormSubmit'])
+      expect(fromForm.puts.length).toBeGreaterThan(0)
+      expect(fromForm.properties[BEAT_KEY]).toBeUndefined()
+    })
+
+    it('un giro lanciato a mano fra due giri del trigger non nasconde un giro che manca', async () => {
+      const before = await cycleAt(FIRST)
+      // Alle 13:10 qualcuno lancia il giro dall'editor: gira, ma non sposta la partenza.
+      const byHand = await frozenAt(new Date('2026-12-09T12:10:00Z'), () =>
+        run('everyTenMinutes()', undefined, false, before.properties, {}, { Session: fakeSession() }),
+      )
+      expect(byHand.properties[BEAT_KEY]).toBe(String(Date.parse(FIRST)))
+
+      const { sheets } = await cycleAt(THIRD, byHand.properties)
+      expect(cyclesRow(sheets)?.[4]).toBe(MISSING)
+    })
+
+    it('la partenza costa a ogni giro una lettura e una scrittura in più nelle proprietà, e nient’altro', async () => {
+      /** Ogni chiamata alle proprietà, in ordine. Dal nome del segno si toglie l'id del giro, che cambia ogni volta. */
+      const counting = (calls: string[]) => (live: Properties) => {
+        const real = fakeProperties(live).getScriptProperties()
+        const note = (call: string, name = '') =>
+          void calls.push(`${call} ${name.replace(/^(giro:aperto:\d+:).*$/, '$1…')}`.trim())
+        return {
+          PropertiesService: {
+            getScriptProperties: () => ({
+              getProperty: (name: string) => (note('legge', name), real.getProperty(name)),
+              setProperty: (name: string, value: string) => (note('scrive', name), real.setProperty(name, value)),
+              deleteProperty: (name: string) => (note('toglie', name), real.deleteProperty(name)),
+              getKeys: () => (note('elenca'), real.getKeys()),
+            }),
+          },
+        }
+      }
+      const before = await cycleAt(FIRST)
+      // Lo stesso giro, dalle stesse proprietà e alla stessa ora: una volta dal trigger, una a mano dall'editor.
+      const fromTrigger: string[] = []
+      const byHand: string[] = []
+      await cycleAt(SECOND, { ...before.properties }, counting(fromTrigger))
+      await frozenAt(new Date(SECOND), () =>
+        run('everyTenMinutes()', undefined, false, { ...before.properties }, {}, (live: Properties) => ({
+          ...counting(byHand)(live),
+          Session: fakeSession(),
+        })),
+      )
+      // A mano la partenza non si lascia: il giro del trigger fa le stesse chiamate, più due subito dopo il primo segno.
+      const firstSign = byHand.findIndex((call) => call.startsWith(`scrive ${OPEN_PREFIX}`))
+      expect(firstSign).toBeGreaterThanOrEqual(0)
+      expect(byHand.filter((call) => call.endsWith(BEAT_KEY))).toEqual([])
+      expect(fromTrigger).toEqual([
+        ...byHand.slice(0, firstSign + 1),
+        `legge ${BEAT_KEY}`,
+        `scrive ${BEAT_KEY}`,
+        ...byHand.slice(firstSign + 1),
+      ])
+    })
+
+    it('la prima riga del registro dice che il giro è partito, appena passata la guardia: chi è rifiutato non scrive niente', async () => {
+      const lines: string[] = []
+      const listening = { console: { log: (line: string) => void lines.push(line) } }
+      await cycleAt(FIRST, {}, listening)
+      expect(lines[0]).toBe(STARTED)
+      expect(lines.filter((line) => line === STARTED)).toHaveLength(1)
+
+      // La guardia resta il primo atto: prima di lei non si tocca nemmeno il registro.
+      lines.length = 0
+      const stranger = { ...listening, Session: fakeSession('socio@example.org') }
+      await expect(run('everyTenMinutes()', undefined, false, {}, {}, stranger)).rejects.toThrow(CALLER_REFUSED)
+      expect(lines).toEqual([])
+    })
+
+    it('la riga del registro c’è già quando il giro scrive il suo primo segno: se si ferma lì, dice che era partito', async () => {
+      const seen: string[][] = []
+      const lines: string[] = []
+      await cycleAt(FIRST, {}, (live: Properties) => ({
+        console: { log: (line: string) => void lines.push(line) },
+        PropertiesService: {
+          getScriptProperties: () => ({
+            ...fakeProperties(live).getScriptProperties(),
+            setProperty: (name: string, value: string) => {
+              if (name.startsWith(OPEN_PREFIX) && seen.length === 0) seen.push([...lines])
+              live[name] = value
+            },
+          }),
+        },
+      }))
+      expect(seen).toEqual([[STARTED]])
     })
   })
 })
@@ -3014,9 +3294,9 @@ describe('la segreteria nel file unito', () => {
   })
 
   it('registra un pagamento senza KV, dentro il lucchetto, e manda la mail', async () => {
-    const { result, sheets, locked } = await office(
-      DEMO_SHARED_ACCOUNT,
-      `officeRecordPayment(${JSON.stringify(payment)})`,
+    // Il giorno dei soci di esempio: Santoro è da rinnovare, e la quota del 2026 lo mette in regola.
+    const { result, sheets, locked } = await frozenAt(DEMO_SOCI_NOW, () =>
+      office(DEMO_SHARED_ACCOUNT, `officeRecordPayment(${JSON.stringify(payment)})`),
     )
     expect(result).toMatchObject({ kind: 'recorded', mail: 'sent', payment: { recordedBy: DEMO_OFFICE.treasurer } })
     expect(result.payment.id).toMatch(/^P-\d{4}-\d{4}$/)

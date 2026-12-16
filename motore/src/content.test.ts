@@ -805,7 +805,7 @@ describe('readIssues', () => {
 
 describe('readAmount', () => {
   it('un numero del Foglio resta quello', () => {
-    expect(readAmount(4771.5)).toBe(4771.5)
+    expect(readAmount(3840.5)).toBe(3840.5)
     expect(readAmount(0)).toBe(0)
   })
 
@@ -838,14 +838,14 @@ describe('readBudget', () => {
     const { budget, warnings } = read([
       { voce: 'Webinar', previsto: 5000, speso: '1.200', 'aggiornato il': '2026-10-01' },
       { voce: 'Sito', previsto: 500, speso: 500, 'aggiornato il': '12/10/2026' },
-      { voce: 'Raduno', previsto: '4.771,50', speso: '', 'aggiornato il': '' },
+      { voce: 'Raduno', previsto: '3.840,50', speso: '', 'aggiornato il': '' },
     ])
     expect(budget).toEqual({
       updatedOn: '2026-10-12',
       lines: [
         { label: 'Webinar', planned: 5000, spent: 1200 },
         { label: 'Sito', planned: 500, spent: 500 },
-        { label: 'Raduno', planned: 4771.5, spent: null },
+        { label: 'Raduno', planned: 3840.5, spent: null },
       ],
     })
     expect(warnings).toEqual([])

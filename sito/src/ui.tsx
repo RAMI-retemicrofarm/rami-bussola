@@ -57,7 +57,7 @@ const euro = (digits: number) =>
 const euroWhole = euro(0)
 const euroCents = euro(2)
 
-/** «1.200 €», «4.771,50 €»: i centesimi solo se ci sono, e allora sempre due cifre. */
+/** «1.200 €», «3.840,50 €»: i centesimi solo se ci sono, e allora sempre due cifre. */
 export function formatEuro(amount: number): string {
   const rounded = Math.round(amount * 100) / 100
   return (Number.isInteger(rounded) ? euroWhole : euroCents).format(rounded)

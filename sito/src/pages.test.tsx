@@ -359,8 +359,8 @@ describe('gli euro', () => {
   })
 
   it('con i centesimi, sempre due cifre', () => {
-    expect(formatEuro(4771.5)).toBe('4.771,50\u00a0€')
-    expect(formatEuro(10271.499999)).toBe('10.271,50\u00a0€')
+    expect(formatEuro(3840.5)).toBe('3.840,50\u00a0€')
+    expect(formatEuro(9340.499999)).toBe('9.340,50\u00a0€')
   })
 })
 
@@ -868,13 +868,13 @@ describe('/riservata, il budget', () => {
     const budget = section(html, 'Budget per cantiere e impegno')
     expect(card(budget, 'Ciclo webinar e corsi')).toContain('Previsto 5.000 € · speso 1.200 € (24%)')
     expect(card(budget, 'Sito web')).toContain('Previsto 500 € · speso 500 € (100%)')
-    expect(card(budget, 'Raduno di Cervia')).toContain('Previsto 4.771,50 € · speso 4.210 € (88%)')
+    expect(card(budget, 'Raduno di Cervia')).toContain('Previsto 3.840,50 € · speso 3.260 € (85%)')
   })
 
   it('il totale è la somma delle righe, e in fondo chi l’ha aggiornato e quando', async () => {
     const { html } = await page('/riservata', EMAILS.board)
     const budget = section(html, 'Budget per cantiere e impegno')
-    expect(budget).toMatch(/Totale:<\/b> previsto 10\.271,50 € · speso 5\.910 € \(58%\)/)
+    expect(budget).toMatch(/Totale:<\/b> previsto 9\.340,50 € · speso 4\.960 € \(53%\)/)
     // TSb: la riga di quando è stato aggiornato è attenuata, «piccolo»; i testi «small» sono d'inchiostro.
     expect(budget).toContain(`<p class="piccolo">Aggiornato dal tesoriere il ${formatDay(daysAgo(9), today())}.</p>`)
   })

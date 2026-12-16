@@ -304,7 +304,7 @@ export function demoSheets(now: Date): Record<string, unknown[][]> {
       [...budget],
       row(budget, { voce: 'Ciclo webinar e corsi', previsto: 5000, speso: 1200, 'aggiornato il': daysAgo(20) }),
       row(budget, { voce: 'Sito web', previsto: 500, speso: 500, 'aggiornato il': daysAgo(9) }),
-      row(budget, { voce: 'Raduno di Cervia', previsto: 4771.5, speso: 4210, 'aggiornato il': daysAgo(9) }),
+      row(budget, { voce: 'Raduno di Cervia', previsto: 3840.5, speso: 3260, 'aggiornato il': daysAgo(9) }),
       // Due impegni: uno pagato prima della ratifica, «Compenso senza scheda approvata».
       row(budget, { voce: 'Tesseramento online (IMP-0003)', previsto: 800, speso: 200, 'aggiornato il': daysAgo(9) }),
       row(budget, { voce: 'Verbali del Coordinamento', previsto: 600, speso: 300, 'aggiornato il': daysAgo(9) }),

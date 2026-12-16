@@ -1,6 +1,7 @@
 import { romeDateTime } from '@bussola/condiviso'
 import { describe, expect, it } from 'vitest'
 import {
+  BEAT_KEY,
   collectUnfinished,
   CYCLES_PIECE,
   cyclesRow,
@@ -564,5 +565,438 @@ describe('la raccolta, appena il giro ha il suo turno', () => {
       note: 'I segni dei giri non si sono letti (Service Properties failed): riprovo al giro dopo.',
     })
     expect(calls).toHaveLength(asked)
+  })
+})
+
+// Rammendo del 16/12/2026: il 9/12 Google ha chiuso due giri dei 10 minuti senza che arrivassero al primo segno, e
+// «Salute» è rimasta verde. Da qui ogni giro dei 10 minuti lascia la sua partenza, e quello dopo vede se ne manca uno.
+const PARTENZA = 'la partenza'
+const MISSED_WHERE = 'Cosa guardare: istruzioni «Il motore della Bussola», «Manca un giro».'
+/** La partenza attesa del giro che manca dopo quello delle 20:23:59, e il nome del suo segno. */
+const EXPECTED = START + 10 * MINUTE
+const MISSED_KEY = `${EXPECTED}:mancati`
+
+describe('la partenza dei giri dei 10 minuti', () => {
+  const CHECK_FAILED =
+    'Il controllo dei giri che mancano non è riuscito (Service Properties failed): il giro va avanti lo stesso, ' +
+    'senza lasciare la sua partenza, e il giro dopo può contarlo fra quelli che mancano.'
+  const BEAT_FAILED =
+    'La partenza del giro non si è scritta (Service Properties failed): il giro dopo può segnare un giro che non manca.'
+  /** Il giro dei 10 minuti partito a `started`, sulle proprietà lasciate da quelli di prima. */
+  const cycle = (store: TraceStore, started: number, log: string[] = []) =>
+    openTrace({ store, started, id: ID, now: () => started, log: (line) => log.push(line) })
+  /** Proprietà che la prima volta che `failing` dice di sì lanciano, come per un errore passeggero di Google. */
+  const flaky = (memory: ReturnType<typeof memoryState>, failing: (call: 'get' | 'set', name: string) => boolean) => {
+    let failures = 1
+    const once = (call: 'get' | 'set', name: string) => {
+      if (failing(call, name) && failures-- > 0) throw new Error('Service Properties failed')
+    }
+    const store: TraceStore = {
+      ...memory,
+      get: (name) => (once('get', name), memory.get(name)),
+      set: (name, value) => (once('set', name), memory.set(name, value)),
+    }
+    return store
+  }
+  const missedSign = (store: TraceStore) => JSON.parse(store.get(OPEN_PREFIX + MISSED_KEY) ?? 'null') as unknown
+
+  it('il primo giro lascia la sua partenza, e non segna niente', () => {
+    const store = memoryState()
+    cycle(store, START).beat()
+    expect([...store.values]).toEqual([[BEAT_KEY, String(START)]])
+  })
+
+  it('dieci minuti dopo il giro seguente la aggiorna, e non segna niente', () => {
+    const store = memoryState()
+    cycle(store, START).beat()
+    cycle(store, START + 10 * MINUTE).beat()
+    expect([...store.values]).toEqual([[BEAT_KEY, String(START + 10 * MINUTE)]])
+  })
+
+  it('venti minuti dopo ne manca uno: lascia il segno del giro che manca, con l’ora in cui se ne accorge', () => {
+    const store = memoryState()
+    cycle(store, START).beat()
+    cycle(store, START + 20 * MINUTE).beat()
+    // Il nome del segno porta la partenza attesa del giro che manca, dieci minuti dopo quella di prima.
+    expect(missedSign(store)).toEqual({ step: PARTENZA, at: START + 20 * MINUTE, missed: 1 })
+    expect(store.get(BEAT_KEY)).toBe(String(START + 20 * MINUTE))
+  })
+
+  it('un giro che parte con meno di otto minuti di ritardo non è un giro che manca', () => {
+    const store = memoryState()
+    cycle(store, START).beat()
+    cycle(store, START + 18 * MINUTE - 1_000).beat()
+    expect([...store.values]).toEqual([[BEAT_KEY, String(START + 18 * MINUTE - 1_000)]])
+  })
+
+  it('i giri che Google fa partire in ritardo senza saltarne, come il 14/12/2026, non sono giri che mancano', () => {
+    // Le partenze in ritardo di quella mattina, dall'elenco delle esecuzioni di Google, dove di giri non ne mancava
+    // nessuno. Prese di fila, la distanza più lunga è di 16 minuti e 14 secondi.
+    const starts = ['06:34:58', '06:45:06', '06:58:50', '07:15:04', '07:29:49'].map((time) =>
+      Date.parse(`2026-12-14T${time}Z`),
+    )
+    const store = memoryState()
+    for (const started of starts) cycle(store, started).beat()
+    expect([...store.values]).toEqual([[BEAT_KEY, String(starts.at(-1))]])
+  })
+
+  it.each([
+    [18, 1],
+    [20, 1],
+    [24, 1],
+    [25, 2],
+    [40, 3],
+    [24 * 60, 143],
+  ])('a %i minuti dalla partenza di prima i giri che mancano sono %i', (minutes, missed) => {
+    const store = memoryState()
+    cycle(store, START).beat()
+    cycle(store, START + minutes * MINUTE).beat()
+    expect(missedSign(store)).toEqual({ step: PARTENZA, at: START + minutes * MINUTE, missed })
+  })
+
+  it('il segno dei giri che mancano si scrive prima della partenza nuova: se questa non si scrive, il buco non si perde', () => {
+    const memory = memoryState()
+    cycle(memory, START).beat()
+    const log: string[] = []
+    const store: TraceStore = {
+      ...memory,
+      set(name, value) {
+        if (name === BEAT_KEY) throw new Error('Service Properties failed')
+        memory.set(name, value)
+      },
+    }
+    expect(() => cycle(store, START + 20 * MINUTE, log).beat()).not.toThrow()
+    expect(missedSign(memory)).toEqual({ step: PARTENZA, at: START + 20 * MINUTE, missed: 1 })
+    expect(memory.get(BEAT_KEY)).toBe(String(START))
+    expect(log).toEqual([BEAT_FAILED])
+  })
+
+  it('se il segno dei giri che mancano non si scrive, la partenza resta quella di prima: il giro dopo rivede il buco', () => {
+    const memory = memoryState()
+    cycle(memory, START).beat()
+    const log: string[] = []
+    const store: TraceStore = {
+      ...memory,
+      set(name, value) {
+        if (name.startsWith(OPEN_PREFIX)) throw new Error('Service Properties failed')
+        memory.set(name, value)
+      },
+    }
+    expect(() => cycle(store, START + 20 * MINUTE, log).beat()).not.toThrow()
+    expect(log).toEqual([CHECK_FAILED])
+    expect([...memory.values]).toEqual([[BEAT_KEY, String(START)]])
+  })
+
+  it('un errore passeggero di Google, una volta sola, non lascia traccia: ogni chiamata della partenza si riprova', () => {
+    const calls: ['get' | 'set', (name: string) => boolean][] = [
+      ['get', (name) => name === BEAT_KEY],
+      ['set', (name) => name.startsWith(OPEN_PREFIX)],
+      ['set', (name) => name === BEAT_KEY],
+    ]
+    for (const [failingCall, failingName] of calls) {
+      const memory = memoryState()
+      cycle(memory, START).beat()
+      const log: string[] = []
+      const store = flaky(memory, (call, name) => call === failingCall && failingName(name))
+      cycle(store, START + 20 * MINUTE, log).beat()
+      // Il giro che manca si vede, la partenza è quella nuova, e nel registro non c'è niente.
+      expect(missedSign(memory)).toEqual({ step: PARTENZA, at: START + 20 * MINUTE, missed: 1 })
+      expect(memory.get(BEAT_KEY)).toBe(String(START + 20 * MINUTE))
+      expect(log).toEqual([])
+    }
+  })
+
+  it('un buco rivisto dal giro dopo, più lungo, riscrive lo stesso segno col conto nuovo', () => {
+    const store = memoryState()
+    store.set(BEAT_KEY, String(START))
+    store.set(OPEN_PREFIX + MISSED_KEY, JSON.stringify({ step: PARTENZA, at: START + 20 * MINUTE, missed: 1 }))
+    cycle(store, START + 30 * MINUTE).beat()
+    expect(missedSign(store)).toEqual({ step: PARTENZA, at: START + 30 * MINUTE, missed: 2 })
+    expect([...store.values.keys()].sort()).toEqual([BEAT_KEY, OPEN_PREFIX + MISSED_KEY].sort())
+  })
+
+  it.each([['ieri'], [''], ['-5'], ['1e12'], ['12.5']])(
+    'una partenza scritta male («%s») non si confronta, e si riscrive',
+    (raw) => {
+      const store = memoryState()
+      store.set(BEAT_KEY, raw)
+      cycle(store, START).beat()
+      expect([...store.values]).toEqual([[BEAT_KEY, String(START)]])
+    },
+  )
+
+  it('una partenza più avanti di poco è di un giro arrivato prima: non torna indietro, e non segna niente', () => {
+    const store = memoryState()
+    store.set(BEAT_KEY, String(START + 10 * MINUTE))
+    cycle(store, START).beat()
+    expect([...store.values]).toEqual([[BEAT_KEY, String(START + 10 * MINUTE)]])
+  })
+
+  it('una partenza più avanti dell’orologio di oltre dieci minuti non è di un giro vero: si riscrive', () => {
+    const store = memoryState()
+    store.set(BEAT_KEY, String(START + 10 * MINUTE + 1))
+    cycle(store, START).beat()
+    expect([...store.values]).toEqual([[BEAT_KEY, String(START)]])
+  })
+
+  it('un giro rimasto fermo più di dieci minuti prima di lasciare la partenza non la riporta indietro', () => {
+    // Il giro delle 20:33:49 resta fermo prima di lasciare la partenza. Quello delle 20:43:59 si accorge del buco e
+    // lascia la sua. Quando il primo riparte, alle 20:45, la partenza che trova è più avanti della sua di oltre dieci
+    // minuti, ma non dell'orologio: è di un giro vero, e resta.
+    const store = memoryState()
+    store.set(BEAT_KEY, String(START + 20 * MINUTE))
+    const late = openTrace({
+      store,
+      started: START + 10 * MINUTE - 10_000,
+      id: ID,
+      now: () => START + 21 * MINUTE,
+      log: () => undefined,
+    })
+    late.beat()
+    expect([...store.values]).toEqual([[BEAT_KEY, String(START + 20 * MINUTE)]])
+  })
+
+  it('se la partenza di prima non si legge nemmeno riprovando, il giro va avanti e non lascia la sua: un giro che manca non si perde', () => {
+    const memory = memoryState()
+    memory.set(BEAT_KEY, String(START))
+    const log: string[] = []
+    let reads = 0
+    const store: TraceStore = {
+      ...memory,
+      get() {
+        reads++
+        throw new Error('Service Properties failed')
+      },
+    }
+    expect(() => cycle(store, START + 20 * MINUTE, log).beat()).not.toThrow()
+    expect(reads).toBe(2)
+    expect(log).toEqual([CHECK_FAILED])
+    // Non sa quando è partito il giro di prima, e non tocca niente: il giro dopo conta da quella partenza.
+    expect([...memory.values]).toEqual([[BEAT_KEY, String(START)]])
+
+    // Dieci minuti dopo le proprietà rispondono: il buco si vede, col giro di prima contato fra quelli che mancano.
+    cycle(memory, START + 30 * MINUTE).beat()
+    expect(missedSign(memory)).toEqual({ step: PARTENZA, at: START + 30 * MINUTE, missed: 2 })
+  })
+
+  it('se le proprietà non rispondono affatto il giro va avanti: prova due volte a leggere, lo dice e non scrive', () => {
+    const log: string[] = []
+    const calls: string[] = []
+    expect(() => cycle(broken(calls), START, log).beat()).not.toThrow()
+    expect(calls).toEqual(['get', 'get'])
+    expect(log).toEqual([CHECK_FAILED])
+  })
+
+  it('segnare un passo, raccogliere e chiudere non lasciano la partenza: la lascia solo chi la chiede', () => {
+    const { store, trace } = bench()
+    trace.mark('l’attesa del turno')
+    trace.collect(START)
+    trace.close()
+    expect(store.values.size).toBe(0)
+  })
+})
+
+describe('i giri che mancano, nell’elenco', () => {
+  const NOTICED = START + 20 * MINUTE
+
+  it('il segno di un giro che manca va nell’elenco subito, anche a meno di 7 minuti dalla partenza attesa', () => {
+    const store = memoryState()
+    // Non aspetta i 7 minuti dei segni dei giri che lavorano: qui la partenza attesa è di 5 minuti prima.
+    leave(store, EXPECTED, { step: PARTENZA, at: START + 15 * MINUTE, missed: 1 }, 'mancati')
+    const found = collectUnfinished(store, START + 15 * MINUTE + 2_000)
+    expect(found).toEqual([
+      {
+        key: MISSED_KEY,
+        started: EXPECTED,
+        step: PARTENZA,
+        at: START + 15 * MINUTE,
+        found: START + 15 * MINUTE + 2_000,
+        missed: 1,
+      },
+    ])
+    expect([...store.values.keys()]).toEqual([UNFINISHED_KEY])
+    expect(saved(store)).toEqual(found)
+  })
+
+  it('rivisto col conto più alto, tiene la prima ora in cui è stato trovato', () => {
+    const store = memoryState()
+    leave(store, EXPECTED, { step: PARTENZA, at: NOTICED, missed: 1 }, 'mancati')
+    collectUnfinished(store, NOTICED + 2_000)
+    leave(store, EXPECTED, { step: PARTENZA, at: NOTICED + 10 * MINUTE, missed: 2 }, 'mancati')
+    expect(collectUnfinished(store, NOTICED + 10 * MINUTE + 2_000)).toEqual([
+      {
+        key: MISSED_KEY,
+        started: EXPECTED,
+        step: PARTENZA,
+        at: NOTICED + 10 * MINUTE,
+        found: NOTICED + 2_000,
+        missed: 2,
+      },
+    ])
+  })
+
+  it.each([[0], [-1], [1.5], ['1'], [null]])(
+    'un conto che non è un numero intero da 1 in su (%s) non vale: il segno si legge come quello di un giro qualsiasi',
+    (missed) => {
+      const store = memoryState()
+      leave(store, EXPECTED, { step: PARTENZA, at: EXPECTED, missed }, 'mancati')
+      // A meno di 7 minuti dalla partenza resta dov'è, come il segno di un giro che lavora.
+      expect(collectUnfinished(store, EXPECTED + 5 * MINUTE)).toEqual([])
+      // Dopo, entra nell'elenco senza il conto.
+      expect(collectUnfinished(store, EXPECTED + 10 * MINUTE)).toEqual([
+        { key: MISSED_KEY, started: EXPECTED, step: PARTENZA, at: EXPECTED, found: EXPECTED + 10 * MINUTE },
+      ])
+    },
+  )
+
+  it('una voce col conto e una partenza così indietro che il giro di prima non ha un’ora perde il conto: non ferma la riga', () => {
+    // Scritta a mano: la prima data che esiste. Dieci minuti prima il calendario non arriva, e l'ora di Roma lancerebbe.
+    const FIRST_DATE = -8_640_000_000_000_000
+    const odd = { key: `${FIRST_DATE}:mancati`, started: FIRST_DATE, step: PARTENZA, at: START, found: START }
+    const store = memoryState()
+    store.set(UNFINISHED_KEY, JSON.stringify([{ ...odd, missed: 1 }]))
+    expect(collectUnfinished(store, START + MINUTE)).toEqual([odd])
+  })
+
+  it('l’elenco salvato tiene il conto dei giri che mancano', () => {
+    const store = memoryState()
+    const hole = { key: MISSED_KEY, started: EXPECTED, step: PARTENZA, at: NOTICED, found: NOTICED + 2_000, missed: 3 }
+    store.set(UNFINISHED_KEY, JSON.stringify([hole]))
+    expect(collectUnfinished(store, NOTICED + DAY)).toEqual([hole])
+  })
+})
+
+describe('la riga «Giri del motore», quando manca un giro', () => {
+  // Dopo il giro delle 20:23:59 ne manca uno: se ne accorge quello delle 20:43:59, che lo raccoglie due secondi dopo.
+  const NOTICED = START + 20 * MINUTE
+  const FOUND = NOTICED + 2_000
+  const hole: UnfinishedCycle = {
+    key: MISSED_KEY,
+    started: EXPECTED,
+    step: PARTENZA,
+    at: NOTICED,
+    found: FOUND,
+    missed: 1,
+  }
+  // Un giro rimasto a metà tre giorni prima, e uno un'ora dopo il buco.
+  const hungBefore: UnfinishedCycle = {
+    key: `${START - 3 * DAY}:${ID}`,
+    started: START - 3 * DAY,
+    step: CLOUDFLARE,
+    at: START - 3 * DAY + 32_000,
+    found: START - 3 * DAY + 10 * MINUTE,
+  }
+  const hungAfter: UnfinishedCycle = {
+    key: `${START + 60 * MINUTE}:${ID}`,
+    started: START + 60 * MINUTE,
+    step: CLOUDFLARE,
+    at: START + 60 * MINUTE + 32_000,
+    found: START + 70 * MINUTE,
+  }
+
+  it('per un giorno è da guardare: dice fra quali giri manca, e dove guardare', () => {
+    expect(cyclesRow([hole], FOUND, romeDateTime)).toEqual({
+      piece: CYCLES_PIECE,
+      status: 'da guardare',
+      note:
+        'Fra il giro del 06/12/2026 alle 20:23:59 e quello delle 20:43:59 ne manca uno: non ha cominciato a ' +
+        `lavorare. Negli ultimi 7 giorni è l’unica volta. ${MISSED_WHERE}`,
+    })
+    expect(cyclesRow([hole], FOUND + DAY, romeDateTime).status).toBe('da guardare')
+    expect(cyclesRow([hole], FOUND + DAY + 1, romeDateTime).status).toBe('a posto')
+  })
+
+  it('se ne mancano di più, dice quanti', () => {
+    const three: UnfinishedCycle = { ...hole, at: START + 40 * MINUTE, missed: 3 }
+    expect(cyclesRow([three], FOUND + 20 * MINUTE, romeDateTime).note).toBe(
+      'Fra il giro del 06/12/2026 alle 20:23:59 e quello delle 21:03:59 ne mancano 3: non hanno cominciato a ' +
+        `lavorare. Negli ultimi 7 giorni è l’unica volta. ${MISSED_WHERE}`,
+    )
+  })
+
+  it('a cavallo della mezzanotte dice tutti e due i giorni', () => {
+    // Il giro delle 23:53:59 di Roma, e quello delle 00:13:59 del giorno dopo.
+    const previous = Date.parse('2026-12-06T22:53:59Z')
+    const night: UnfinishedCycle = {
+      ...hole,
+      key: `${previous + 10 * MINUTE}:mancati`,
+      started: previous + 10 * MINUTE,
+      at: previous + 20 * MINUTE,
+      found: previous + 20 * MINUTE + 2_000,
+    }
+    expect(cyclesRow([night], night.found, romeDateTime).note).toContain(
+      'Fra il giro del 06/12/2026 alle 23:53:59 e quello del 07/12/2026 alle 00:13:59 ne manca uno: ',
+    )
+  })
+
+  it('più volte in 7 giorni, e nessun giro rimasto a metà: dice quante', () => {
+    const earlier: UnfinishedCycle = {
+      ...hole,
+      key: `${EXPECTED - 2 * DAY}:mancati`,
+      started: EXPECTED - 2 * DAY,
+      at: NOTICED - 2 * DAY,
+      found: FOUND - 2 * DAY,
+    }
+    expect(cyclesRow([earlier, hole], FOUND, romeDateTime).note).toBe(
+      'Fra il giro del 06/12/2026 alle 20:23:59 e quello delle 20:43:59 ne manca uno: non ha cominciato a ' +
+        `lavorare. Negli ultimi 7 giorni è successo 2 volte. ${MISSED_WHERE}`,
+    )
+  })
+
+  it('con un giro rimasto a metà prima, li conta insieme e lo dice', () => {
+    expect(cyclesRow([hungBefore, hole], FOUND, romeDateTime).note).toBe(
+      'Fra il giro del 06/12/2026 alle 20:23:59 e quello delle 20:43:59 ne manca uno: non ha cominciato a ' +
+        'lavorare. Negli ultimi 7 giorni, fra giri rimasti a metà e giri mancati, è successo 2 volte. ' +
+        MISSED_WHERE,
+    )
+  })
+
+  it('se l’ultimo è un giro rimasto a metà racconta quello, e conta anche il giro mancato', () => {
+    expect(cyclesRow([hole, hungAfter], hungAfter.found, romeDateTime).note).toBe(
+      `Il giro del 06/12/2026 alle 21:23:59 è rimasto a metà: l’ultimo passo cominciato è ${CLOUDFLARE}, alle ` +
+        `21:24:31. Negli ultimi 7 giorni, fra giri rimasti a metà e giri mancati, è successo 2 volte. ${WHERE}`,
+    )
+  })
+
+  it('dopo un giorno torna a posto da sé, e ricorda dopo quale giro è mancato l’ultimo', () => {
+    expect(cyclesRow([hole], FOUND + DAY + 1, romeDateTime)).toEqual({
+      piece: CYCLES_PIECE,
+      status: 'a posto',
+      note:
+        'Nessun giro rimasto a metà o mancato nell’ultimo giorno. L’ultimo è mancato dopo il giro del 06/12/2026 ' +
+        'alle 20:23:59. Negli ultimi 7 giorni: 1.',
+    })
+    expect(cyclesRow([hole], FOUND + 7 * DAY + 1, romeDateTime).note).toBe('')
+  })
+
+  it('dopo un giorno, di più giri mancati di fila ricorda quanti', () => {
+    const three: UnfinishedCycle = { ...hole, at: START + 40 * MINUTE, missed: 3 }
+    expect(cyclesRow([hungBefore, three], FOUND + DAY + 1, romeDateTime).note).toBe(
+      'Nessun giro rimasto a metà o mancato nell’ultimo giorno. Gli ultimi 3 sono mancati dopo il giro del ' +
+        '06/12/2026 alle 20:23:59. Negli ultimi 7 giorni: 2.',
+    )
+  })
+
+  it('dopo un giorno, se l’ultimo è un giro rimasto a metà, il promemoria dice quello e conta anche il giro mancato', () => {
+    expect(cyclesRow([hole, hungAfter], hungAfter.found + DAY + 1, romeDateTime).note).toBe(
+      'Nessun giro rimasto a metà o mancato nell’ultimo giorno. L’ultimo è del 06/12/2026 alle 21:23:59, durante ' +
+        `${CLOUDFLARE}. Negli ultimi 7 giorni: 2.`,
+    )
+  })
+
+  it('il giro che si accorge del buco lo scrive nella riga già al suo giro', () => {
+    const { store, trace } = bench()
+    store.set(BEAT_KEY, String(START - 20 * MINUTE))
+    trace.mark('l’attesa del turno')
+    trace.beat()
+    trace.collect(START + 2_000)
+    expect(trace.healthRow(START + 30_000, romeDateTime)).toEqual({
+      piece: CYCLES_PIECE,
+      status: 'da guardare',
+      note:
+        'Fra il giro del 06/12/2026 alle 20:03:59 e quello delle 20:23:59 ne manca uno: non ha cominciato a ' +
+        `lavorare. Negli ultimi 7 giorni è l’unica volta. ${MISSED_WHERE}`,
+    })
+    expect([...store.values.keys()].sort()).toEqual([BEAT_KEY, UNFINISHED_KEY, `${OPEN_PREFIX}${KEY}`].sort())
   })
 })
